@@ -74,6 +74,22 @@ golangci-lint run          # v2.15.0, конфиг .golangci.yml
 
 CI запускает те же команды на Ubuntu и Windows плюс тесты с `-race` на Linux.
 
+Для быстрой локальной проверки, близкой к CI, используйте скрипты:
+
+`ash
+pwsh ./scripts/check.ps1 -List
+pwsh ./scripts/check.ps1 -Go
+pwsh ./scripts/check.ps1 -DotNet
+``r
+
+`ash
+./scripts/check.sh --list
+./scripts/check.sh --go
+./scripts/check.sh --dotnet
+``r
+
+make check запускает Go-подмножество fmt/vet/test. Скрипты не заменяют CI: go test -race и Native AOT smoke остаются в CI/Docker там, где локальный toolchain недоступен.
+
 ## Бенчмарки
 
 ```bash

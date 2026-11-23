@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a reproducible bug in WasmGate.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Provide a minimal reproducible report. For security-sensitive issues, prefer a private report path if one exists; do not publish exploit details.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Data plane (Go)
+        - Control plane (.NET)
+        - Deployments / Docker / compose
+        - Docs / tooling
+        - ABI v4 / WASM plugins
+        - Unknown
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: vX.Y.Z or commit SHA
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Include config, commands, and minimal inputs.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / diagnostics
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I checked existing issues/PRs.
+          required: false
+        - label: I can reproduce on the latest relevant branch/tag.
+          required: false
