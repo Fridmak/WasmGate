@@ -81,7 +81,7 @@ func buildConnInfo(client, server net.Conn, base, sni, alpn []byte, tlsTerminate
 // preDialMode reports whether the resolved pipeline dispatches an event before
 // the upstream dial. Stream chunks are post-dial and must not allocate metadata.
 func preDialMode(mode pruntime.PluginMode) bool {
-	return mode == pruntime.PluginHeaders || mode == pruntime.PluginOnce
+	return mode == pruntime.PluginHeaders || mode == pruntime.PluginOnce || mode == pruntime.PluginHTTP
 }
 
 // preDialMeta assembles the optional metadata for the first pre-dial event.

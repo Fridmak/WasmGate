@@ -24,6 +24,16 @@ type EventResult struct {
 	Elapsed time.Duration
 }
 
+// PinnedEngine is one guest instance reserved by a caller. Every call is
+// serialized by the owning connection, and Close destroys the instance so
+// guest memory can never carry state into another connection.
+type PinnedEngine interface {
+	OnEventResult(ctx context.Context, connID uint64, phase Phase, flags Flags, ev Event) (EventResult, error)
+	Plan() Plan
+	Caps() Caps
+	Close() error
+}
+
 // OnEvent is the read-only entry point: it rejects effects that this caller
 // has no policy for, rather than silently dropping successful guest output.
 func (e *Engine) OnEvent(ctx context.Context, connID uint64, phase Phase, flags Flags, ev Event) (Verdict, error) {
@@ -32,6 +42,31 @@ func (e *Engine) OnEvent(ctx context.Context, connID uint64, phase Phase, flags 
 		return VerdictDeny, errors.New("abi4: effects are not enabled for this event")
 	}
 	return result.Verdict, err
+}
+
+// validateEvent checks everything that does not require a borrowed instance.
+func (e *Engine) validateEvent(ctx context.Context, phase Phase, flags Flags, ev Event) error {
+	if !e.plan.Has(phase) {
+		return fmt.Errorf("abi4: phase %d is not in the inspection plan", phase)
+	}
+	if flags&^(FlagFirst|FlagLast|FlagTruncated|FlagClientToServer|FlagServerToClient) != 0 {
+		return fmt.Errorf("abi4: unknown event flags %b", flags)
+	}
+	if flags&(FlagClientToServer|FlagServerToClient) == (FlagClientToServer | FlagServerToClient) {
+		return errors.New("abi4: event cannot carry both directions")
+	}
+	truncatedBody := (phase == PhaseRequestBody || phase == PhaseResponseBody) &&
+		flags&(FlagLast|FlagTruncated) == FlagLast|FlagTruncated
+	if len(ev.Block) == 0 && !truncatedBody {
+		return errors.New("abi4: empty event")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ev.State != nil && !e.caps.Has(CapStateIn) {
+		return errors.New("abi4: input state requires CapStateIn")
+	}
+	return nil
 }
 
 // OnEventResult invokes on_event and, when the module opted into output caps,
@@ -44,48 +79,47 @@ func (e *Engine) OnEventResult(ctx context.Context, connID uint64, phase Phase, 
 	if e == nil {
 		return EventResult{Verdict: VerdictAllow}, nil
 	}
-	if !e.plan.Has(phase) {
-		return deny(fmt.Errorf("abi4: phase %d is not in the inspection plan", phase))
-	}
-	if flags&^(FlagFirst|FlagLast|FlagTruncated|FlagClientToServer|FlagServerToClient) != 0 {
-		return deny(fmt.Errorf("abi4: unknown event flags %b", flags))
-	}
-	if flags&(FlagClientToServer|FlagServerToClient) == (FlagClientToServer | FlagServerToClient) {
-		return deny(errors.New("abi4: event cannot carry both directions"))
-	}
-	truncatedBody := (phase == PhaseRequestBody || phase == PhaseResponseBody) &&
-		flags&(FlagLast|FlagTruncated) == FlagLast|FlagTruncated
-	if len(ev.Block) == 0 && !truncatedBody {
-		return deny(errors.New("abi4: empty event"))
-	}
-	if err := ctx.Err(); err != nil {
+	if err := e.validateEvent(ctx, phase, flags, ev); err != nil {
 		return deny(err)
 	}
-	if ev.State != nil && !e.caps.Has(CapStateIn) {
-		return deny(errors.New("abi4: input state requires CapStateIn"))
+	inst, err := e.borrow(ctx)
+	if err != nil {
+		return deny(err)
+	}
+	result, keep, err := e.invoke(ctx, inst, connID, phase, flags, ev)
+	if keep {
+		e.release(inst)
+	} else {
+		e.discard(inst)
+	}
+	return result, err
+}
+
+// invoke runs one validated event on a borrowed instance and reports whether
+// the instance may return to the pool. A false keep means the caller must
+// destroy it: a trap, timeout, malformed OUT envelope or memory violation
+// leaves guest memory in an unknown state.
+func (e *Engine) invoke(ctx context.Context, inst *instance, connID uint64, phase Phase, flags Flags, ev Event) (EventResult, bool, error) {
+	deny := func(err error) (EventResult, bool, error) {
+		return EventResult{Verdict: VerdictDeny}, false, err
 	}
 	// Pre-dial metadata is advisory: a guest that did not declare the matching
 	// capability never receives the section. Dropping instead of denying keeps
 	// older guests working when the listener gained new metadata.
 	e.dropUndeclared(&ev)
-	inst, err := e.borrow(ctx)
-	if err != nil {
-		return deny(err)
-	}
+	truncatedBody := (phase == PhaseRequestBody || phase == PhaseResponseBody) &&
+		flags&(FlagLast|FlagTruncated) == FlagLast|FlagTruncated
 	win, ok := inst.mem.Read(inst.bufPtr, e.inCap)
 	if !ok {
-		e.discard(inst)
 		return deny(errors.New("abi4: IN window out of bounds"))
 	}
 	total, err := Write(win, ev)
 	if err != nil {
-		e.release(inst)
-		return deny(err)
+		return EventResult{Verdict: VerdictDeny}, true, err
 	}
 	if inst.outLen != 0 {
 		out, outputOK := inst.mem.Read(inst.outPtr, e.outCap)
 		if !outputOK {
-			e.discard(inst)
 			return deny(errors.New("abi4: OUT window out of bounds"))
 		}
 		clear(out)
@@ -102,36 +136,30 @@ func (e *Engine) OnEventResult(ctx context.Context, connID uint64, phase Phase, 
 	elapsed := time.Since(start)
 	cancel()
 	if callErr != nil {
-		e.discard(inst)
-		return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, callErr
+		return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, callErr
 	}
 	v := Verdict(int32(uint32(inst.stack[0]))) // #nosec G115 -- low i32 is the verdict
 	if err := ValidateVerdict(v, e.routePools); err != nil {
-		e.release(inst)
-		return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, err
+		return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, true, err
 	}
 	result := EventResult{Verdict: v, Elapsed: elapsed}
 	if inst.outLen != 0 {
 		// A guest can grow its memory during the call, invalidating the old view.
 		out, ok := inst.mem.Read(inst.outPtr, e.outCap)
 		if !ok {
-			e.discard(inst)
-			return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, errors.New("abi4: OUT window out of bounds after on_event")
+			return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: OUT window out of bounds after on_event")
 		}
 		// Only a completely untouched (zeroed) window means no output.
 		if binary.LittleEndian.Uint32(out) != 0 || bytes.Count(out, []byte{0}) != len(out) {
 			parsed, parseErr := ParseOutput(out)
 			if parseErr != nil {
-				e.discard(inst)
-				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, parseErr
+				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, parseErr
 			}
 			if parsed.MutationPresent && !inst.caps.Has(CapMutation) {
-				e.discard(inst)
-				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, errors.New("abi4: output mutation requires CapMutation")
+				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: output mutation requires CapMutation")
 			}
 			if parsed.StatePresent && !inst.caps.Has(CapStateOut) {
-				e.discard(inst)
-				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, errors.New("abi4: output state requires CapStateOut")
+				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: output state requires CapStateOut")
 			}
 			if v == VerdictAllow && !truncatedBody {
 				// Copy while the instance is still exclusively held by this call.
@@ -143,8 +171,7 @@ func (e *Engine) OnEventResult(ctx context.Context, connID uint64, phase Phase, 
 			}
 		}
 	}
-	e.release(inst)
-	return result, nil
+	return result, true, nil
 }
 
 // dropUndeclared clears pre-dial metadata that the guest did not opt into.

@@ -4,17 +4,20 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"sync/atomic"
 	"time"
 
+	"wasmgate/internal/config"
 	"wasmgate/internal/observe"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/proxy/budget"
 	"wasmgate/internal/proxy/httpinspect"
 	"wasmgate/internal/proxy/relay"
 	pruntime "wasmgate/internal/proxy/runtime"
+	"wasmgate/internal/proxy/session"
 	"wasmgate/internal/tlspeek"
 )
 
@@ -258,6 +261,8 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	// not participate in the opaque relay or the header-only splice path.
 	var streamHook relay.Inspector
 	var exchange *httpinspect.Exchange
+	var httpSession *session.Session
+	var httpPreread session.Preread
 	if plugin != nil {
 		switch rl.Pipeline.Mode {
 		case pruntime.PluginHeaders:
@@ -298,6 +303,71 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			if err != nil || verdict == abi4.VerdictDeny {
 				p.metrics.RejectPlugin()
 				if ok, dropped := p.sampler.Allow("headers_plugin:" + listenerName); ok {
+					p.log.Warn("request rejected during HTTP inspection",
+						"listener", listenerName,
+						"err", err,
+						"suppressed", dropped,
+					)
+				}
+				return
+			}
+			if routed, ok := selectRoutePool(rl, int32(verdict)); !ok {
+				p.metrics.RejectPlugin()
+				p.log.Warn("wasm on_event selected an unknown route pool", "listener", listenerName, "verdict", verdict)
+				return
+			} else if routed != nil {
+				targetPool = routed
+			}
+
+		case pruntime.PluginHTTP:
+			// One read of the first head decides the route; the session then
+			// owns every subsequent message of this connection.
+			_, wrapped, err := tlspeek.PeekChunk(client, rl.Cfg.DialTimeout)
+			if err != nil {
+				return
+			}
+			pc, ok := wrapped.(*tlspeek.Conn)
+			if !ok {
+				p.log.Error("http mode: peek did not return a buffered connection", "listener", listenerName)
+				return
+			}
+			client = pc
+			prefix, headers, err := httpinspect.ReadHeaderBlock(pc, rl.Cfg.Plugin.MaxHeaderBytes, rl.Cfg.Plugin.InspectTimeout)
+			if err != nil {
+				p.metrics.HeaderIncomplete()
+				if ok, dropped := p.sampler.Allow("http:" + listenerName); ok {
+					p.log.Warn("request header block rejected",
+						"listener", listenerName,
+						"err", err,
+						"suppressed", dropped,
+					)
+				}
+				return
+			}
+			meta := preDialMeta(client, headers, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
+			var verdict abi4.Verdict
+			if rl.Pipeline.HeadPolicy == session.HeadEach || rl.Pipeline.Body {
+				httpSession, err = session.New(connCtx, plugin, sessionOptions(rl), connID, p.metrics)
+				if err != nil {
+					p.metrics.RejectPlugin()
+					p.log.Warn("http session rejected", "listener", listenerName, "err", err)
+					return
+				}
+				defer httpSession.Close()
+				httpSession.SetPreDialMeta(meta)
+				verdict, err = httpSession.PrepareRequest(connCtx, headers)
+				httpPreread = session.NewPreread(prefix, len(headers))
+			} else {
+				// head_policy: first without a body policy inspects one head and
+				// then hands the connection to relay.Join, keeping splice.
+				verdict, err = plugin.OnRequestHeadersMeta(connCtx, connID, headers, meta)
+				if err != nil {
+					p.metrics.PluginDiscard()
+				}
+			}
+			if err != nil || verdict == abi4.VerdictDeny {
+				p.metrics.RejectPlugin()
+				if ok, dropped := p.sampler.Allow("http_plugin:" + listenerName); ok {
 					p.log.Warn("request rejected during HTTP inspection",
 						"listener", listenerName,
 						"err", err,
@@ -366,6 +436,21 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	defer targetPool.Release(up)
 	defer server.Close()
 
+	// A session owns the preread copy; release the peek buffer without the
+	// shared replay so it cannot write the same bytes twice.
+	if httpSession != nil {
+		pc, ok := client.(*tlspeek.Conn)
+		if !ok {
+			p.log.Error("http mode: buffered client missing after dial", "listener", listenerName)
+			return
+		}
+		raw, _, err := pc.DrainTo(io.Discard)
+		if err != nil {
+			return
+		}
+		client = raw
+	}
+
 	// Replay the peeked prefix synchronously, before join starts. This removes
 	// the only shared *tlspeek.Conn between the two copy goroutines: after this
 	// point both directions use raw net.Conns, so splice(2) is preserved and no
@@ -399,12 +484,54 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	p.log.Debug("proxying", "listener", listenerName, "pool", targetPool.Name(), "upstream", up.Address())
 
 	var rx, tx int64
-	if exchange != nil {
+	switch {
+	case httpSession != nil:
+		result, _ := httpSession.Run(connCtx, httpPreread, client, server)
+		rx, tx = result.Rx, result.Tx
+	case exchange != nil:
 		rx, tx = exchange.Join(connCtx, client, server, rl.Cfg.IdleTimeout)
-	} else {
+	default:
 		rx, tx = relay.Join(connCtx, client, server, rl.Cfg.IdleTimeout, streamHook, p.metrics, connID)
 	}
 	tx += prefix
 	closeRx, closeTx = rx, tx
 	p.metrics.AddBytes(rx + tx)
+}
+
+// sessionOptions maps the resolved listener pipeline to the immutable session
+// policy. It never reads a configuration string in the data path.
+func sessionOptions(rl pruntime.ResolvedListener) session.Options {
+	pc := rl.Cfg.Plugin
+	o := session.Options{
+		HeadPolicy:     rl.Pipeline.HeadPolicy,
+		StateScope:     rl.Pipeline.StateScope,
+		StateModel:     rl.Pipeline.StateModel,
+		Body:           session.BodyNone,
+		Mutation:       session.MutationNone,
+		MaxHeader:      pc.MaxHeaderBytes,
+		MaxBody:        pc.MaxBodyBytes,
+		InspectTimeout: pc.InspectTimeout,
+		IdleTimeout:    rl.Cfg.IdleTimeout,
+	}
+	if o.MaxHeader <= 0 {
+		o.MaxHeader = config.DefaultMaxHeaderBytes
+	}
+	if o.MaxBody <= 0 {
+		o.MaxBody = config.DefaultMaxBodyBytes
+	}
+	if o.InspectTimeout <= 0 {
+		o.InspectTimeout = config.DefaultInspectTimeout
+	}
+	switch pc.BodyPolicy {
+	case config.BodyPolicyRequest:
+		o.Body = session.BodyRequest
+	case config.BodyPolicyResponse:
+		o.Body = session.BodyResponse
+	case config.BodyPolicyBoth:
+		o.Body = session.BodyBoth
+	}
+	if pc.MutationPolicy == config.MutationPolicyReplace {
+		o.Mutation = session.MutationReplace
+	}
+	return o
 }

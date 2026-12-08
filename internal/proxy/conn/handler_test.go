@@ -327,6 +327,7 @@ func TestHandlerRejectsPluginVerdictsBeforeDial(t *testing.T) {
 		{name: "once", mode: config.DataModeOnce, payload: []byte("x")},
 		{name: "stream", mode: config.DataModeStream, payload: []byte("x")},
 		{name: "headers", mode: config.DataModeHeaders, payload: []byte("GET / HTTP/1.1\r\nHost: test\r\n\r\n")},
+		{name: "http", mode: config.DataModeHTTP, payload: []byte("GET / HTTP/1.1\r\nHost: test\r\n\r\n")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(func(lc *config.ListenerConfig) {
@@ -430,6 +431,138 @@ func TestHandlerHTTPBodyExchange(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("HTTP handler did not finish")
+	}
+}
+
+func TestHandlerHTTPKeepAlive(t *testing.T) {
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backendLn.Close()
+	req1 := "GET /one HTTP/1.1\r\nHost: test\r\n\r\n"
+	req2 := "GET /two HTTP/1.1\r\nHost: test\r\n\r\n"
+	resp1 := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	resp2 := "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\ntwo"
+	backendDone := make(chan struct{})
+	go func() {
+		defer close(backendDone)
+		c, err := backendLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, len(req1))
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		if _, err := io.WriteString(c, resp1); err != nil {
+			return
+		}
+		buf = make([]byte, len(req2))
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, resp2)
+	}()
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.Plugin = config.PluginConfig{
+			Wasm: connV4Verdict(0), DataMode: config.DataModeHTTP, HeadPolicy: config.HeadPolicyEach,
+			Timeout: time.Second, MaxHeaderBytes: 4096, InspectTimeout: time.Second,
+		}
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backendLn.Addr().String()}}
+	h := New(slog.Default(), pruntime.New(cfg), nil)
+	handlerSide, clientSide := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), "edge", peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.34"), Port: 3337}})
+		close(done)
+	}()
+	_ = clientSide.SetDeadline(time.Now().Add(5 * time.Second))
+	read := func(want string) {
+		t.Helper()
+		buf := make([]byte, len(want))
+		if _, err := io.ReadFull(clientSide, buf); err != nil {
+			t.Fatalf("response read: %v", err)
+		}
+		if string(buf) != want {
+			t.Fatalf("response = %q, want %q", buf, want)
+		}
+	}
+	if _, err := io.WriteString(clientSide, req1); err != nil {
+		t.Fatal(err)
+	}
+	read(resp1)
+	if _, err := io.WriteString(clientSide, req2); err != nil {
+		t.Fatal(err)
+	}
+	read(resp2)
+	_ = clientSide.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTP keep-alive handler did not finish")
+	}
+	select {
+	case <-backendDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("backend did not receive both requests")
+	}
+}
+
+func TestHandlerHTTPHeadFirstWithoutBodyUsesRelay(t *testing.T) {
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backendLn.Close()
+	req := "GET /one HTTP/1.1\r\nHost: test\r\n\r\n"
+	go func() {
+		c, err := backendLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, len(req))
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		// Two responses after one request prove the connection was handed to
+		// the opaque relay, not to a one-exchange session.
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	}()
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.Plugin = config.PluginConfig{
+			Wasm: connV4Verdict(0), DataMode: config.DataModeHTTP,
+			Timeout: time.Second, MaxHeaderBytes: 4096, InspectTimeout: time.Second,
+		}
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backendLn.Addr().String()}}
+	h := New(slog.Default(), pruntime.New(cfg), nil)
+	handlerSide, clientSide := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), "edge", peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.35"), Port: 3338}})
+		close(done)
+	}()
+	_ = clientSide.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(clientSide, req); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(clientSide)
+	if err != nil {
+		t.Fatalf("response read: %v", err)
+	}
+	if want := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"; string(raw) != want {
+		t.Fatalf("relayed bytes = %q, want %q", raw, want)
+	}
+	_ = clientSide.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish")
 	}
 }
 

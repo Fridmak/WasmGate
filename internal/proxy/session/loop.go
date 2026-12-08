@@ -1,0 +1,426 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"runtime/debug"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/framer"
+	"wasmgate/internal/proxy/relay"
+)
+
+// exchange couples one request with its response. The request goroutine waits
+// on respDone before it reads the next head (I2b.1); the response goroutine
+// waits on reqDone only to detect an early final response (I2b.6).
+type exchange struct {
+	headReq  bool
+	reqLeft  atomic.Int64
+	reqDone  chan struct{}
+	respDone chan struct{}
+}
+
+// run holds the per-invocation state of one Session. Session itself carries
+// the policy and the prepared first request, so Run does not mutate it except
+// for the state slots reset at close.
+type run struct {
+	s      *Session
+	client net.Conn
+	server net.Conn
+	pre    Preread
+	cancel context.CancelFunc
+	close  func()
+	rx     int64
+	tx     int64
+	idle   atomic.Bool
+	touch  func()
+}
+
+// Run drives both directions of one prepared session. It returns after both
+// goroutines finish and both sockets are closed.
+//
+// pre must carry exactly the first head inspected by PrepareRequest, followed
+// by any bytes read past it. The request goroutine starts from those bytes; the
+// response goroutine reads the upstream directly.
+func (s *Session) Run(ctx context.Context, pre Preread, client, server net.Conn) (Result, error) {
+	if !s.ready {
+		return Result{}, errors.New("proxy: session request was not prepared")
+	}
+	if pre.headLen != len(s.first.head) {
+		return Result{}, errors.New("proxy: preread head does not match the prepared request")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	r := &run{s: s, client: client, server: server, pre: pre, cancel: cancel}
+	r.close = sync.OnceFunc(func() {
+		cancel()
+		_ = server.Close()
+		_ = client.Close()
+	})
+	stopCancel := context.AfterFunc(ctx, r.close)
+	defer stopCancel()
+	touch, stopIdle := watchIdle(s.o.IdleTimeout, func() {
+		r.idle.Store(true)
+		r.close()
+	})
+	defer stopIdle()
+	r.touch = touch
+
+	exCh := make(chan *exchange)
+	var wg sync.WaitGroup
+	var reqErr, respErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer close(exCh)
+		reqErr = r.guard(func() error { return r.request(ctx, exCh) })
+	}()
+	go func() {
+		defer wg.Done()
+		respErr = r.guard(func() error { return r.response(ctx, exCh) })
+	}()
+	wg.Wait()
+	r.close()
+	s.states.reset()
+	return Result{Rx: r.rx, Tx: r.tx, Close: r.reason(reqErr, respErr)}, firstError(reqErr, respErr)
+}
+
+// guard contains a panic to the connection and converts every error into a
+// close of both sides (I2b.3). It mirrors the containment of the opaque relay.
+func (r *run) guard(fn func() error) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Default().Error("proxy HTTP session panicked", "panic", rec, "stack", string(debug.Stack()))
+			err = errors.New("proxy: session panicked")
+			r.close()
+		}
+	}()
+	err = fn()
+	if err != nil {
+		r.close()
+	}
+	return err
+}
+
+// request reads and forwards requests until the client closes cleanly between
+// messages, a verdict or framing error ends the connection, or a head-first
+// session completes its single exchange.
+func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
+	s := r.s
+	rd := newConnReader(r.client, r.pre.prefix[r.pre.headLen:], r.touch)
+	buf := relay.GetBuffer()
+	defer relay.PutBuffer(buf)
+
+	head := s.first.head
+	headReq := s.first.headReq
+	framing := s.first.framing
+	first := true
+	for {
+		if !first {
+			h, err := rd.readHead(s.o.MaxHeader, s.o.InspectTimeout)
+			if err != nil {
+				if err == io.EOF {
+					return nil
+				}
+				s.metrics.HeaderIncomplete()
+				return fmt.Errorf("%w: request head: %v", framer.ErrFraming, err)
+			}
+			nextHeadReq, f, verdict, err := s.prepareHead(ctx, h, false)
+			if err != nil {
+				s.metrics.RejectPlugin()
+				return err
+			}
+			if verdict != abi4.VerdictAllow {
+				s.metrics.RejectPlugin()
+				return errDenied
+			}
+			head, headReq, framing = h, nextHeadReq, f
+		}
+		first = false
+		if err := writeAll(r.server, head, &r.tx, r.touch); err != nil {
+			return err
+		}
+		ex := &exchange{headReq: headReq, reqDone: make(chan struct{}), respDone: make(chan struct{})}
+		ex.reqLeft.Store(framing.Length)
+		select {
+		case exCh <- ex:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		err := s.relayBody(ctx, dirRequest, ex, rd, framing, r.server, *buf, &r.tx, r.touch)
+		close(ex.reqDone)
+		if err != nil {
+			s.metrics.RejectPlugin()
+			return err
+		}
+		select {
+		case <-ex.respDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if s.o.HeadPolicy == HeadFirst {
+			return nil
+		}
+	}
+}
+
+// response reads and forwards one response per request. It starts as soon as
+// the request head is on the wire, so an early final response can terminate an
+// unfinished upload.
+func (r *run) response(ctx context.Context, exCh <-chan *exchange) error {
+	s := r.s
+	rd := newConnReader(r.server, nil, r.touch)
+	buf := relay.GetBuffer()
+	defer relay.PutBuffer(buf)
+	for {
+		var ex *exchange
+		select {
+		case next, ok := <-exCh:
+			if !ok {
+				return nil
+			}
+			ex = next
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		head, err := rd.readHead(s.o.MaxHeader, s.o.InspectTimeout)
+		if err != nil {
+			s.metrics.HeaderIncomplete()
+			return fmt.Errorf("%w: response head: %v", framer.ErrFraming, err)
+		}
+		f, err := s.prepareResponse(ctx, head, ex.headReq)
+		if err != nil {
+			s.metrics.RejectPlugin()
+			return err
+		}
+		early := ex.reqLeft.Load() > 0
+		if err := writeAll(r.client, head, &r.rx, r.touch); err != nil {
+			return err
+		}
+		if err := s.relayBody(ctx, dirResponse, nil, rd, f, r.client, *buf, &r.rx, r.touch); err != nil {
+			s.metrics.RejectPlugin()
+			return err
+		}
+		close(ex.respDone)
+		if early {
+			// The backend answered before the upload completed. Forward the
+			// response and close: continuing would interleave an unfinished
+			// request with the next one (I2b.6).
+			r.close()
+			return nil
+		}
+		if s.o.HeadPolicy == HeadFirst {
+			return nil
+		}
+	}
+}
+
+// prepareResponse parses one response head and dispatches its head event when
+// the plan asks for it.
+func (s *Session) prepareResponse(ctx context.Context, head []byte, headReq bool) (framer.Framing, error) {
+	var index [abi4.DefaultHeaderIndexCap]abi4.Ent
+	n, line, err := abi4.SplitResponseHeaders(head, index[:])
+	if err != nil {
+		return framer.Framing{}, err
+	}
+	status, _ := strconv.Atoi(string(head[line.PathOff : line.PathOff+uint32(line.PathLen)]))
+	f, err := framer.ResponseFraming(head, index[:n], status, headReq, s.limits())
+	if err != nil {
+		return framer.Framing{}, err
+	}
+	if !s.eng.Plan().Has(abi4.PhaseResponseHeaders) {
+		return f, nil
+	}
+	verdict, err := s.inspectHead(ctx, dirResponse, abi4.PhaseResponseHeaders, head, index[:n], &line, abi4.PreDialMeta{})
+	if err != nil {
+		return framer.Framing{}, err
+	}
+	if verdict != abi4.VerdictAllow {
+		return framer.Framing{}, errDenied
+	}
+	return f, nil
+}
+
+// relayBody forwards one message body. A unit is written only after its event
+// was allowed (I2b.2); nothing is written from a truncated read. The adapter
+// is the only place that knows the framing (I2b.10).
+func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, rd *connReader, framing framer.Framing, dst io.Writer, buf []byte, total *int64, touch func()) error {
+	phase := phaseFor(dir)
+	inspect := s.eng.Plan().Has(phase)
+	adapter, err := bodyAdapter(inspect, inspect && s.o.Mutation == MutationReplace, rd, framing, s.limits())
+	if err != nil {
+		return err
+	}
+	unitBuf := buf
+	if inspect && s.o.Mutation == MutationReplace && len(unitBuf) > mutationUnit {
+		// A replacement plus the returned state must fit the default OUT
+		// window, so a mutating event uses the same 2 KiB chunk as the
+		// existing framed path.
+		unitBuf = unitBuf[:mutationUnit]
+	}
+	for {
+		unit, err := adapter.Next(unitBuf)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if ex != nil {
+			ex.reqLeft.Add(-int64(len(unit.Wire)))
+		}
+		if inspect {
+			result, err := s.call.OnEventResult(ctx, s.connID, phase, unit.Flags, abi4.Event{
+				Block: unit.Payload, State: s.states.bytes(dir),
+			})
+			if err != nil {
+				s.metrics.PluginDiscard()
+				return err
+			}
+			if result.Verdict != abi4.VerdictAllow {
+				return errDenied
+			}
+			if unit.Flags&abi4.FlagTruncated == 0 {
+				if result.MutationPresent {
+					if err := adapter.Replace(Decision{Mutation: result.Mutation, MutationPresent: true}); err != nil {
+						return err
+					}
+				}
+				if result.StatePresent {
+					if err := s.states.commit(dir, result.State); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if unit.Flags&abi4.FlagTruncated != 0 {
+			continue
+		}
+		n := adapter.Confirmed()
+		if n > len(unit.Wire) {
+			return errors.New("proxy: body adapter confirmed more bytes than it produced")
+		}
+		if n <= 0 {
+			continue
+		}
+		if err := writeAll(dst, unit.Wire[:n], total, touch); err != nil {
+			return err
+		}
+	}
+}
+
+// mutationUnit is the largest body unit when a guest may replace payload
+// bytes. It keeps a replacement plus the state section inside the OUT window.
+const mutationUnit = 2048
+
+// phaseFor maps a direction to its body event phase.
+func phaseFor(dir direction) abi4.Phase {
+	if dir == dirRequest {
+		return abi4.PhaseRequestBody
+	}
+	return abi4.PhaseResponseBody
+}
+
+// writeAll writes data completely and accounts the bytes in one goroutine.
+func writeAll(dst io.Writer, data []byte, total *int64, touch func()) error {
+	for len(data) > 0 {
+		n, err := dst.Write(data)
+		*total += int64(n)
+		if n > 0 {
+			touch()
+		}
+		data = data[n:]
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+
+// reason classifies the session end for Result. The classification is
+// informational: the handler only uses the byte counts.
+func (r *run) reason(reqErr, respErr error) CloseReason {
+	if r.idle.Load() {
+		return CloseIdle
+	}
+	err := firstError(reqErr, respErr)
+	switch {
+	case err == nil, errors.Is(err, io.EOF):
+		return CloseEOF
+	case errors.Is(err, errDenied):
+		return CloseDenied
+	case errors.Is(err, framer.ErrFraming), errors.Is(err, framer.ErrTooLarge),
+		errors.Is(err, errHeadTooLarge), errors.Is(err, errHTTP2Preface):
+		return CloseFraming
+	default:
+		return CloseReset
+	}
+}
+
+// firstError prefers a real failure over the context cancellation that the
+// peer's close produces, so the reported cause names the trigger.
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+	}
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// watchIdle closes a connection that is silent in both directions for idle.
+// touch is called after every successful read and write; the timer reset is
+// guarded by a mutex so the two directions can share it. A zero idle disables
+// the watchdog.
+func watchIdle(idle time.Duration, expire func()) (touch, stop func()) {
+	if idle <= 0 {
+		return func() {}, func() {}
+	}
+	var mu sync.Mutex
+	stopped := false
+	deadline := time.Now().Add(idle)
+	var timer *time.Timer
+	mu.Lock()
+	timer = time.AfterFunc(idle, func() {
+		mu.Lock()
+		if stopped {
+			mu.Unlock()
+			return
+		}
+		if left := time.Until(deadline); left > 0 {
+			timer.Reset(left)
+			mu.Unlock()
+			return
+		}
+		mu.Unlock()
+		expire()
+	})
+	mu.Unlock()
+	touch = func() {
+		mu.Lock()
+		deadline = time.Now().Add(idle)
+		mu.Unlock()
+	}
+	stop = func() {
+		mu.Lock()
+		stopped = true
+		timer.Stop()
+		mu.Unlock()
+	}
+	return touch, stop
+}

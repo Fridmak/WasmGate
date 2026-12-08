@@ -80,13 +80,16 @@ on reload, so a reload does not reset its balance.
 | `max_memory_pages` | `17` | Linear-memory cap per instance (17 × 64 KiB = 1.06 MiB; a ceiling, not an initial size) |
 | `max_instances` | `64` | Maximum concurrent guest instances per listener (hard cap `1024`); requests beyond it wait for a slot or fail on their deadline |
 | `timeout` | `1s` | Per-hook timeout; omitted or `0` selects the safe 1s default. Required (`> 0`) for `data_mode: headers` |
-| `data_mode` | required | `once` inspects the first client packet and keeps `splice` when `idle_timeout` is `0`; `headers` gathers one complete HTTP/1 request header block and keeps `splice` for the body only without `body_policy` (and with `idle_timeout: 0`); `stream` inspects every chunk. All three are ABI v4 `on_event` paths. Required when the module exports an L7 hook |
-| `max_header_bytes` | `16384` | Headers mode: maximum request header block; hard cap `16389`. The v4 header index accepts at most 512 headers; more fail closed |
-| `inspect_timeout` | `3s` | Headers mode: total deadline for one header block |
-| `route_pools` | empty | Pools selectable by a v4 `on_event` return value `2..N`; supported for `once`/`headers`, rejected for `stream` |
-| `body_policy` | empty | `request`, `response` or `both`; limits `headers` mode to one framed HTTP/1 exchange ([rules](plugins.md#http-body-policy)) |
-| `max_body_bytes` | `1048576` | Largest declared `Content-Length` accepted in either direction when `body_policy` is set; larger messages are rejected before the body is read |
+| `data_mode` | required | `once` inspects the first client packet and keeps `splice` when `idle_timeout` is `0`; `headers` gathers one complete HTTP/1 request header block and keeps `splice` for the body only without `body_policy` (and with `idle_timeout: 0`); `http` inspects every request and response of a keep-alive HTTP/1 connection; `stream` inspects every chunk. All four are ABI v4 `on_event` paths. Required when the module exports an L7 hook |
+| `max_header_bytes` | `16384` | `headers` and `http`: maximum size of one request or response head; hard cap `16389`. The v4 header index accepts at most 512 headers; more fail closed |
+| `inspect_timeout` | `3s` | `headers` and `http`: total deadline for one head. In `http` mode it starts at the head's first byte, so an idle keep-alive connection is not cut by it |
+| `route_pools` | empty | Pools selectable by a v4 `on_event` return value `2..N`; supported for `once`, `headers`, and `http` with `head_policy: first`; rejected for `stream` and for `head_policy: each` |
+| `body_policy` | empty | `request`, `response` or `both`; frames `headers` mode as one HTTP/1 exchange and `http` mode per message ([rules](plugins.md#http-body-policy)) |
+| `max_body_bytes` | `1048576` | Largest declared `Content-Length` accepted in either direction when `body_policy` is set; in `http` mode it bounds every framed message, whether or not a body policy inspects it, and is checked before the body is read |
 | `mutation_policy` | `none` | `replace` allows same-length body replacement; requires `body_policy` and a guest with `CapMutation` |
+| `head_policy` | `first` | `http` only: `first` inspects one head and, without `body_policy`, hands the connection to the relay; `each` inspects every request head of the connection |
+| `state_scope` | `message` | `http` only: `message` resets a direction's state at each head; `connection` keeps it until the connection closes |
+| `state_model` | `envelope` | `http` only: `envelope` carries state in the ABI sections and returns the guest instance to the pool after every call; `pinned` keeps one guest instance per connection and requires `state_scope: connection` |
 | `hook_budget_per_conn` | — (required) | Total guest execution time allowed on one connection; must be greater than zero for every listener with a plugin |
 | `hook_budget_per_second` | `0` (off) | Listener-wide guest time refill rate in guest time per second; the bucket capacity is one second of credit |
 
@@ -95,6 +98,19 @@ without a positive value fails validation, whatever its `data_mode`; there is
 no default and no warning. The budget charges the measured guest call span of
 every hook, not the time spent waiting for an instance or doing host I/O. See
 [plugins](plugins.md#execution-budgets-and-connection-lifetime).
+
+`data_mode: http` inspects a keep-alive HTTP/1 connection message by message.
+It does not use `splice` after the first head: every request and response head
+is parsed, bodies are framed, and the connection runs through one session with
+at most one request in flight. Without `body_policy` the bodies are forwarded
+uninspected but still framed, so the next message starts at the correct byte.
+Exact `Content-Length` framing is required; `Transfer-Encoding`, upgrades,
+CONNECT, `Expect`, informational responses and close-delimited response bodies
+are refused and close the connection. Pipelined request bytes are held until
+the previous response is forwarded. `head_policy: first` without `body_policy`
+inspects one head and then hands the connection to the opaque relay, so the
+splice fast path remains available. `route_pools` is refused with
+`head_policy: each`; `state_model: pinned` requires `state_scope: connection`.
 
 For every `data_mode` the module must export the ABI v4 surface
 (`on_event`, `wg_abi`, `wg_caps`, `wg_buf_ptr`, `wg_buf_len`). L4-only modules

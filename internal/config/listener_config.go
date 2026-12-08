@@ -60,6 +60,10 @@ const (
 	// DataModeHeaders inspects one complete HTTP/1 request header block before
 	// dialing. It is ABI v4 and may use route_pools.
 	DataModeHeaders = "headers"
+	// DataModeHTTP inspects every HTTP/1 message of a keep-alive connection.
+	// It is ABI v4, frames both bodies and may use route_pools only with
+	// head_policy: first.
+	DataModeHTTP = "http"
 	// DataModeStream inspects every chunk in both directions. It is ABI v4,
 	// disables splice(2) and cannot route.
 	DataModeStream = "stream"
@@ -73,6 +77,18 @@ const (
 	MutationPolicyNone = "none"
 	// MutationPolicyReplace allows same-length replacements in inspected body events.
 	MutationPolicyReplace = "replace"
+	// HeadPolicyFirst inspects only the first request head (default).
+	HeadPolicyFirst = "first"
+	// HeadPolicyEach inspects every request head of a keep-alive connection.
+	HeadPolicyEach = "each"
+	// StateScopeMessage resets a direction's state at each message (default).
+	StateScopeMessage = "message"
+	// StateScopeConnection keeps state until the connection closes.
+	StateScopeConnection = "connection"
+	// StateModelEnvelope carries state in the ABI envelope (default).
+	StateModelEnvelope = "envelope"
+	// StateModelPinned keeps one guest instance and its memory per connection.
+	StateModelPinned = "pinned"
 )
 
 // ListenerConfig describes a single front-facing TCP listener.
@@ -116,13 +132,22 @@ type PluginConfig struct {
 	MaxMemoryPages uint32        `yaml:"max_memory_pages"` // cap in 64 KiB pages (0 = default 17 pages = 1.06 MiB)
 	MaxInstances   int           `yaml:"max_instances"`    // max concurrent guest instances per listener (0 = default 64)
 	Timeout        time.Duration `yaml:"timeout"`          // per-hook timeout; 0 = safe 1s default
-	DataMode       string        `yaml:"data_mode"`        // "once" (first packet, splice), "headers" (complete HTTP/1 request headers, splice) or "stream" (every chunk); all three are ABI v4
-	BodyPolicy     string        `yaml:"body_policy"`      // "request", "response" or "both"; requires data_mode: headers
-	MaxBodyBytes   int64         `yaml:"max_body_bytes"`   // max Content-Length body inspected by body_policy (0 = default 1 MiB)
+	DataMode       string        `yaml:"data_mode"`        // "once" (first packet, splice), "headers" (one HTTP/1 request head, splice) or "http" (every message of a keep-alive connection); all are ABI v4
+	BodyPolicy     string        `yaml:"body_policy"`      // "request", "response" or "both"; requires data_mode headers or http
+	MaxBodyBytes   int64         `yaml:"max_body_bytes"`   // max Content-Length body inspected by body_policy, per message in http mode (0 = default 1 MiB)
 	MutationPolicy string        `yaml:"mutation_policy"`  // "none" (default) or "replace"; replace requires body_policy
 	MaxHeaderBytes int           `yaml:"max_header_bytes"` // max bytes per HTTP head (default 16 KiB, max 16389)
-	InspectTimeout time.Duration `yaml:"inspect_timeout"`  // headers mode: total deadline for one header block (default 3s)
+	InspectTimeout time.Duration `yaml:"inspect_timeout"`  // headers/http: total deadline for one header block (default 3s)
 	RoutePools     []string      `yaml:"route_pools"`      // optional pools selectable by on_event return value (2 -> index 0, 3 -> index 1, ...)
+	// HeadPolicy selects how many request heads of one connection are
+	// inspected: "first" (default) or "each". http only.
+	HeadPolicy string `yaml:"head_policy"`
+	// StateScope selects the state lifetime: "message" (default) or
+	// "connection". http only.
+	StateScope string `yaml:"state_scope"`
+	// StateModel selects state ownership: "envelope" (default) or "pinned".
+	// Pinned requires state_scope: connection. http only.
+	StateModel string `yaml:"state_model"`
 	// HookBudgetPerConn bounds the total guest execution time of all hook
 	// calls on one connection. It is required and must be positive for every
 	// listener with a plugin; there is no default.
@@ -273,29 +298,72 @@ func (l *ListenerConfig) Validate() error {
 	if l.Plugin.MaxBodyBytes == 0 {
 		l.Plugin.MaxBodyBytes = DefaultMaxBodyBytes
 	}
+	if l.Plugin.HeadPolicy != "" && l.Plugin.DataMode != DataModeHTTP {
+		return errors.New("plugin.head_policy requires plugin.data_mode http")
+	}
+	if l.Plugin.StateScope != "" && l.Plugin.DataMode != DataModeHTTP {
+		return errors.New("plugin.state_scope requires plugin.data_mode http")
+	}
+	if l.Plugin.StateModel != "" && l.Plugin.DataMode != DataModeHTTP {
+		return errors.New("plugin.state_model requires plugin.data_mode http")
+	}
 	switch l.Plugin.DataMode {
 	case "", DataModeOnce, DataModeStream:
-	case DataModeHeaders:
+	case DataModeHeaders, DataModeHTTP:
 		if !l.Plugin.Enabled() {
-			return errors.New("plugin.data_mode headers requires a plugin")
+			return fmt.Errorf("plugin.data_mode %s requires a plugin", l.Plugin.DataMode)
 		}
 		if l.Plugin.Timeout <= 0 {
-			return errors.New("plugin.timeout must be greater than zero when plugin.data_mode is headers")
+			return fmt.Errorf("plugin.timeout must be greater than zero when plugin.data_mode is %s", l.Plugin.DataMode)
 		}
 		if len(l.SNIRoutes) > 0 && !l.TLS.Enabled() {
-			return errors.New("plugin.data_mode headers cannot inspect TLS passthrough traffic; remove sni_routes or enable TLS termination")
+			return fmt.Errorf("plugin.data_mode %s cannot inspect TLS passthrough traffic; remove sni_routes or enable TLS termination", l.Plugin.DataMode)
+		}
+		if l.Plugin.DataMode == DataModeHTTP {
+			switch l.Plugin.HeadPolicy {
+			case "":
+				l.Plugin.HeadPolicy = HeadPolicyFirst
+			case HeadPolicyFirst, HeadPolicyEach:
+			default:
+				return fmt.Errorf("unknown plugin.head_policy %q (want first or each)", l.Plugin.HeadPolicy)
+			}
+			switch l.Plugin.StateScope {
+			case "":
+				l.Plugin.StateScope = StateScopeMessage
+			case StateScopeMessage, StateScopeConnection:
+			default:
+				return fmt.Errorf("unknown plugin.state_scope %q (want message or connection)", l.Plugin.StateScope)
+			}
+			switch l.Plugin.StateModel {
+			case "":
+				l.Plugin.StateModel = StateModelEnvelope
+			case StateModelEnvelope, StateModelPinned:
+			default:
+				return fmt.Errorf("unknown plugin.state_model %q (want envelope or pinned)", l.Plugin.StateModel)
+			}
+			if l.Plugin.StateModel == StateModelPinned && l.Plugin.StateScope != StateScopeConnection {
+				return errors.New("plugin.state_model pinned requires plugin.state_scope connection: guest memory cannot be reset per message")
+			}
 		}
 	default:
-		return fmt.Errorf("unknown plugin.data_mode %q (want once, headers or stream)", l.Plugin.DataMode)
+		return fmt.Errorf("unknown plugin.data_mode %q (want once, headers, stream or http)", l.Plugin.DataMode)
 	}
-	if len(l.Plugin.RoutePools) > 0 && l.Plugin.DataMode != DataModeOnce && l.Plugin.DataMode != DataModeHeaders {
-		return errors.New("plugin.route_pools requires data_mode once or headers")
+	if len(l.Plugin.RoutePools) > 0 {
+		switch l.Plugin.DataMode {
+		case DataModeOnce, DataModeHeaders:
+		case DataModeHTTP:
+			if l.Plugin.HeadPolicy == HeadPolicyEach {
+				return errors.New("plugin.route_pools cannot be combined with head_policy each: per-message routing is not supported")
+			}
+		default:
+			return errors.New("plugin.route_pools requires data_mode once, headers or http with head_policy first")
+		}
 	}
 	switch l.Plugin.BodyPolicy {
 	case "":
 	case BodyPolicyRequest, BodyPolicyResponse, BodyPolicyBoth:
-		if l.Plugin.DataMode != DataModeHeaders {
-			return errors.New("plugin.body_policy requires plugin.data_mode headers")
+		if l.Plugin.DataMode != DataModeHeaders && l.Plugin.DataMode != DataModeHTTP {
+			return errors.New("plugin.body_policy requires plugin.data_mode headers or http")
 		}
 	default:
 		return fmt.Errorf("unknown plugin.body_policy %q (want request, response or both)", l.Plugin.BodyPolicy)
