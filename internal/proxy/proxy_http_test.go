@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -466,28 +467,83 @@ func TestBodyPolicyRequiresHeaders(t *testing.T) {
 // header decision, which is the path this feature is meant to keep fast.
 const benchmarkRequest = "GET /bench HTTP/1.1\r\nHost: bench.test\r\nAuthorization: Basic dXNlcjpwYXNz\r\n\r\n"
 
-// BenchmarkHeadersBody measures body relay throughput for the three ABI v4
-// data modes. once/headers inspect one prefix and then splice; stream invokes
-// the event hook on every chunk. The body path after the header decision is what
-// this feature is meant to keep fast.
+// The read sizes that reach the stream hook are measured without touching the
+// production path by BenchmarkReadSizes in internal/proxy/relay: it drives
+// relay.copyInspected over a real loopback TCP connection and counts the sizes
+// of its Reads (P0 A5).
+
+// benchBodySizes are the per-operation body chunk sizes. 64 KiB matches the
+// rows published in benchmarks/linux-current-results.txt; 4 KiB and 1 MiB bound
+// the small and large ends.
+var benchBodySizes = []struct {
+	name  string
+	bytes int
+}{
+	{"4KiB", 4 << 10},
+	{"64KiB", 64 << 10},
+	{"1MiB", 1 << 20},
+}
+
+// benchmarkPostHead is a request with a Content-Length body for the
+// body_policy: request benchmarks. The total length is set per run from b.N.
+const benchmarkPostHead = "POST /bench HTTP/1.1\r\nHost: bench.test\r\nAuthorization: Basic dXNlcjpwYXNz\r\nContent-Length: %d\r\n\r\n"
+
+// benchmarkSinkReply is the reply of the body_policy: request backend after it
+// has consumed the whole request body. It carries an explicit zero length: the
+// body framer refuses Content-Length on a 204.
+const benchmarkSinkReply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+
+// BenchmarkHeadersBody measures body relay throughput per data mode, body size
+// and body_policy. Without body_policy, once and headers inspect one prefix and
+// then splice, and stream invokes the event hook on every chunk. With
+// body_policy, headers frames the body through httpinspect.Exchange, the path
+// that P2c replaces; its rows are the cost reference for that change. Sub-benchmark
+// names are mode/size, or headers_<policy>/size.
 func BenchmarkHeadersBody(b *testing.B) {
-	for _, mode := range []string{config.DataModeOnce, config.DataModeHeaders, config.DataModeStream} {
-		name := mode
-		b.Run(name, func(b *testing.B) {
-			benchBodyWithMode(b, mode)
-		})
+	for _, size := range benchBodySizes {
+		for _, mode := range []string{config.DataModeOnce, config.DataModeHeaders, config.DataModeStream} {
+			b.Run(fmt.Sprintf("%s/%s", mode, size.name), func(b *testing.B) {
+				benchBodyWithMode(b, mode, "", size.bytes)
+			})
+		}
+		for _, policy := range []string{config.BodyPolicyRequest, config.BodyPolicyResponse} {
+			b.Run(fmt.Sprintf("headers_%s/%s", policy, size.name), func(b *testing.B) {
+				benchBodyWithMode(b, config.DataModeHeaders, policy, size.bytes)
+			})
+		}
 	}
 }
 
-func benchBodyWithMode(b *testing.B, mode string) {
-	const bodyChunk = 64 << 10
-	backend := startEcho(b)
+// benchBodyWithMode runs one connection that moves b.N chunks of bodyChunk bytes.
+// bodyPolicy "" uses the echo backend and writes the body after a GET. Policy
+// request posts a Content-Length body to a sink backend. Policy response GETs
+// from a source backend that streams a Content-Length body; nothing is written
+// during the timed loop.
+func benchBodyWithMode(b *testing.B, mode, bodyPolicy string, bodyChunk int) {
+	total := int64(b.N) * int64(bodyChunk)
+	var backend string
+	switch bodyPolicy {
+	case "":
+		backend = startEcho(b)
+	case config.BodyPolicyRequest:
+		backend = startBodySink(b, total)
+	case config.BodyPolicyResponse:
+		backend = startBodySource(b, total)
+	default:
+		b.Fatalf("unknown body policy %q", bodyPolicy)
+	}
 	pluginCfg := config.PluginConfig{
 		Wasm:           v4Verdict(0),
 		DataMode:       mode,
+		BodyPolicy:     bodyPolicy,
 		Timeout:        time.Second,
 		MaxHeaderBytes: 1024,
 		InspectTimeout: time.Second,
+	}
+	if bodyPolicy != "" {
+		// The benchmark declares one Content-Length body of b.N chunks in a
+		// single request, so the limit must not depend on the calibrated b.N.
+		pluginCfg.MaxBodyBytes = 1 << 40
 	}
 	cfg := validated(b, edgeConfig([]string{backend}, func(lc *config.ListenerConfig) {
 		lc.Plugin = pluginCfg
@@ -497,22 +553,35 @@ func benchBodyWithMode(b *testing.B, mode string) {
 	conn := dial(b, addr)
 	defer conn.Close()
 
-	if _, err := io.WriteString(conn, benchmarkRequest); err != nil {
+	head := benchmarkRequest
+	if bodyPolicy == config.BodyPolicyRequest {
+		head = fmt.Sprintf(benchmarkPostHead, total)
+	}
+	if _, err := io.WriteString(conn, head); err != nil {
 		b.Fatalf("write request: %v", err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	requestEcho := make([]byte, len(benchmarkRequest))
-	if _, err := io.ReadFull(conn, requestEcho); err != nil {
-		b.Fatalf("read request echo: %v", err)
-	}
-	_ = conn.SetReadDeadline(time.Time{})
 
-	want := int64(b.N) * bodyChunk
+	var readTotal int64
+	switch bodyPolicy {
+	case "":
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		requestEcho := make([]byte, len(benchmarkRequest))
+		if _, err := io.ReadFull(conn, requestEcho); err != nil {
+			b.Fatalf("read request echo: %v", err)
+		}
+		_ = conn.SetReadDeadline(time.Time{})
+		readTotal = total
+	case config.BodyPolicyRequest:
+		readTotal = int64(len(benchmarkSinkReply))
+	case config.BodyPolicyResponse:
+		readTotal = int64(len(bodySourceHead(total))) + total
+	}
+
 	done := make(chan error, 1)
 	go func() {
 		buf := make([]byte, 64<<10)
 		var got int64
-		for got < want {
+		for got < readTotal {
 			n, err := conn.Read(buf)
 			got += int64(n)
 			if err != nil {
@@ -524,16 +593,96 @@ func benchBodyWithMode(b *testing.B, mode string) {
 	}()
 
 	chunk := make([]byte, bodyChunk)
-	b.SetBytes(bodyChunk)
+	b.SetBytes(int64(bodyChunk))
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := conn.Write(chunk); err != nil {
-			b.Fatalf("write body: %v", err)
+	if bodyPolicy != config.BodyPolicyResponse {
+		for i := 0; i < b.N; i++ {
+			if _, err := conn.Write(chunk); err != nil {
+				b.Fatalf("write body: %v", err)
+			}
 		}
 	}
 	if err := <-done; err != nil {
-		b.Fatalf("read body echo: %v", err)
+		b.Fatalf("read body: %v", err)
 	}
 	b.StopTimer()
+}
+
+// bodySourceHead is the response head of the body_policy: response backend.
+func bodySourceHead(total int64) string {
+	return fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", total)
+}
+
+// startBodySink starts a backend that reads one request with a Content-Length
+// body of total bytes and replies benchmarkSinkReply.
+func startBodySink(tb testing.TB, total int64) string {
+	tb.Helper()
+	return startBenchBackend(tb, func(c net.Conn) {
+		br := bufio.NewReader(c)
+		if err := discardHead(br); err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, br, total); err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, benchmarkSinkReply)
+	})
+}
+
+// startBodySource starts a backend that answers one request with a
+// Content-Length body of total bytes.
+func startBodySource(tb testing.TB, total int64) string {
+	tb.Helper()
+	return startBenchBackend(tb, func(c net.Conn) {
+		if discardHead(bufio.NewReader(c)) != nil {
+			return
+		}
+		if _, err := io.WriteString(c, bodySourceHead(total)); err != nil {
+			return
+		}
+		chunk := make([]byte, 64<<10)
+		for left := total; left > 0; {
+			n := min(int64(len(chunk)), left)
+			if _, err := c.Write(chunk[:n]); err != nil {
+				return
+			}
+			left -= n
+		}
+	})
+}
+
+func startBenchBackend(tb testing.TB, handle func(net.Conn)) string {
+	tb.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatalf("listen bench backend: %v", err)
+	}
+	tb.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				handle(c)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// discardHead reads a message head up to and including the blank line.
+func discardHead(br *bufio.Reader) error {
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if line == "\r\n" {
+			return nil
+		}
+	}
 }
