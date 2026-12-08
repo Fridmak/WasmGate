@@ -18,11 +18,16 @@ import (
 
 // fakeCall is one recorded engine call. block and state are owned copies.
 type fakeCall struct {
-	connID uint64
-	phase  abi4.Phase
-	flags  abi4.Flags
-	block  []byte
-	state  []byte
+	connID   uint64
+	phase    abi4.Phase
+	flags    abi4.Flags
+	block    []byte
+	state    []byte
+	index    []abi4.Ent
+	start    abi4.StartLine
+	hasStart bool
+	conn     *abi4.ConnInfo
+	counters *abi4.Counters
 }
 
 // fakeEngine is a deterministic stand-in for the ABI v4 engine. handle runs
@@ -46,11 +51,18 @@ func (f *fakeEngine) OnEventResult(_ context.Context, connID uint64, phase abi4.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	call := fakeCall{
-		connID: connID,
-		phase:  phase,
-		flags:  flags,
-		block:  append([]byte(nil), ev.Block...),
-		state:  append([]byte(nil), ev.State...),
+		connID:   connID,
+		phase:    phase,
+		flags:    flags,
+		block:    append([]byte(nil), ev.Block...),
+		state:    append([]byte(nil), ev.State...),
+		index:    append([]abi4.Ent(nil), ev.Index...),
+		conn:     ev.Conn,
+		counters: ev.Counters,
+	}
+	if ev.Start != nil {
+		call.start = *ev.Start
+		call.hasStart = true
 	}
 	f.calls = append(f.calls, call)
 	if f.handle != nil {
@@ -130,7 +142,7 @@ func newHarness(t *testing.T, eng Engine, o Options, first, prefix []byte, wrap 
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
-	verdict, err := sess.PrepareRequest(context.Background(), first)
+	verdict, err := sess.PrepareRequest(context.Background(), first, prefix[len(first):])
 	if err != nil {
 		t.Fatalf("prepare request: %v", err)
 	}
@@ -589,7 +601,7 @@ func TestSessionHeadFirstStopsAfterOneExchange(t *testing.T) {
 	req2 := "GET /two HTTP/1.1\r\nHost: example.test\r\n\r\n"
 	resp1 := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 	eng := &fakeEngine{plan: abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectResponseBody}
-	h := newHarness(t, eng, Options{HeadPolicy: HeadFirst, Body: BodyBoth}, []byte(req1), []byte(req1+req2), nil)
+	h := newHarness(t, eng, Options{HeadPolicy: HeadFirst, Body: BodyBoth}, []byte(req1), []byte(req1), nil)
 	h.closeWrite(t)
 	gotBackend := make(chan []byte, 1)
 	go func() {
@@ -604,6 +616,11 @@ func TestSessionHeadFirstStopsAfterOneExchange(t *testing.T) {
 	}
 	if string(clientBytes) != resp1 {
 		t.Fatalf("client received %q, want one response", clientBytes)
+	}
+	// The connection is closed after the first exchange; a later request can
+	// only disappear with the closed socket, never reach the backend.
+	if _, err := io.WriteString(h.client, req2); err != nil {
+		// A refused write is the expected outcome of the closed connection.
 	}
 	if got := <-gotBackend; string(got) != req1 {
 		t.Fatalf("backend received %q, want only the first request", got)

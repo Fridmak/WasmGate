@@ -67,7 +67,10 @@ const (
 // mode and body decisions are resolved once per snapshot; the data path never
 // parses configuration strings.
 type PluginPipeline struct {
-	Mode        PluginMode
+	Mode PluginMode
+	// PreDial reports that the mode dispatches an event before the upstream
+	// dial, so ConnInfo and rate counters can be attached to it.
+	PreDial     bool
 	Body        bool
 	ReplaceBody bool
 	// HeadPolicy, StateScope and StateModel apply to PluginHTTP only.
@@ -83,16 +86,16 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 	case "":
 		p.Mode, opts.Plan = PluginLifecycle, abi4.InspectLifecycle
 	case config.DataModeHeaders:
-		p.Mode, opts.Plan = PluginHeaders, abi4.InspectRequestHeaders
+		p.Mode, p.PreDial, opts.Plan = PluginHeaders, true, abi4.InspectRequestHeaders
 	case config.DataModeHTTP:
-		p.Mode, opts.Plan = PluginHTTP, abi4.InspectRequestHeaders
+		p.Mode, p.PreDial, opts.Plan = PluginHTTP, true, abi4.InspectRequestHeaders
 		head, scope, model, err := resolveHTTPSession(pc)
 		if err != nil {
 			return p, opts, err
 		}
 		p.HeadPolicy, p.StateScope, p.StateModel = head, scope, model
 	case config.DataModeOnce:
-		p.Mode, opts.Plan = PluginOnce, abi4.InspectOpaqueStream
+		p.Mode, p.PreDial, opts.Plan = PluginOnce, true, abi4.InspectOpaqueStream
 	case config.DataModeStream:
 		p.Mode, opts.Plan = PluginStream, abi4.InspectOpaqueStream
 	default:

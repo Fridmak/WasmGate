@@ -61,6 +61,9 @@ func (s *Session) Run(ctx context.Context, pre Preread, client, server net.Conn)
 	if pre.headLen != len(s.first.head) {
 		return Result{}, errors.New("proxy: preread head does not match the prepared request")
 	}
+	if s.firstMode() && len(pre.prefix)-pre.headLen != s.first.bodyLen {
+		return Result{}, errors.New("proxy: preread body does not match the prepared request")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	r := &run{s: s, client: client, server: server, pre: pre, cancel: cancel}
 	r.close = sync.OnceFunc(func() {
@@ -118,9 +121,12 @@ func (r *run) guard(fn func() error) (err error) {
 // session completes its single exchange.
 func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 	s := r.s
-	rd := newConnReader(r.client, r.pre.prefix[r.pre.headLen:], r.touch)
 	buf := relay.GetBuffer()
 	defer relay.PutBuffer(buf)
+	if s.firstMode() {
+		return r.requestFirst(ctx, exCh, *buf)
+	}
+	rd := newConnReader(r.client, r.pre.prefix[r.pre.headLen:], r.touch)
 
 	head := s.first.head
 	headReq := s.first.headReq
@@ -184,11 +190,62 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 	}
 }
 
+// requestFirst drives the single exchange of a first-only session with a body
+// policy. The head and the request body bytes already read before the dial are
+// written before the exchange is announced, exactly as the headers path
+// replayed its preread; the rest of the body follows one inspected read at a
+// time.
+func (r *run) requestFirst(ctx context.Context, exCh chan<- *exchange, buf []byte) error {
+	s := r.s
+	preBody := r.pre.prefix[r.pre.headLen:]
+	if err := writeAll(r.server, s.first.head, &r.tx, r.touch); err != nil {
+		return err
+	}
+	if len(preBody) > 0 {
+		if err := writeAll(r.server, preBody, &r.tx, r.touch); err != nil {
+			return err
+		}
+	}
+	left := s.first.framing.Length - int64(len(preBody))
+	ex := &exchange{headReq: s.first.headReq, reqDone: make(chan struct{}), respDone: make(chan struct{})}
+	ex.reqLeft.Store(left)
+	select {
+	case exCh <- ex:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	err := func() error {
+		// Close reqDone even if the relay panics: the response goroutine waits
+		// on it to drain an early final response.
+		defer close(ex.reqDone)
+		return s.relayFirstBody(ctx, dirRequest, ex, r.client, left, len(preBody) > 0, r.server, buf, &r.tx, r.touch)
+	}()
+	if err != nil {
+		s.metrics.RejectPlugin()
+		return err
+	}
+	if ex.early.Load() {
+		return nil
+	}
+	select {
+	case <-ex.respDone:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
 // response reads and forwards one response per request. It starts as soon as
 // the request head is on the wire, so an early final response can terminate an
 // unfinished upload.
 func (r *run) response(ctx context.Context, exCh <-chan *exchange) error {
 	rd := newConnReader(r.server, nil, r.touch)
+	if r.s.firstMode() {
+		// The one-exchange path holds a coalesced body with the head until the
+		// body verdict is known, so it reads with the relay buffer size.
+		rd.wide = true
+		rd.chunk = relay.IdleBufferSize
+	}
 	buf := relay.GetBuffer()
 	defer relay.PutBuffer(buf)
 	for {
@@ -202,7 +259,15 @@ func (r *run) response(ctx context.Context, exCh <-chan *exchange) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		early, err := r.responseExchange(ctx, ex, rd, *buf)
+		var (
+			early bool
+			err   error
+		)
+		if r.s.firstMode() {
+			early, err = r.responseExchangeFirst(ctx, ex, rd, *buf)
+		} else {
+			early, err = r.responseExchange(ctx, ex, rd, *buf)
+		}
 		if err != nil {
 			// The response direction is ending. Bytes already received from
 			// the client still go to the backend before both sides close.
@@ -249,6 +314,52 @@ func (r *run) responseExchange(ctx context.Context, ex *exchange, rd *connReader
 	return false, nil
 }
 
+// responseExchangeFirst reads one response head together with the body bytes
+// coalesced with it, applies the head and body verdicts, and only then writes
+// the inspected block to the client. A refused or crossing read leaves zero
+// response bytes at the client, matching the headers path.
+func (r *run) responseExchangeFirst(ctx context.Context, ex *exchange, rd *connReader, buf []byte) (early bool, err error) {
+	s := r.s
+	head, err := rd.readHead(s.o.MaxHeader, s.o.InspectTimeout)
+	if err != nil {
+		s.metrics.HeaderIncomplete()
+		return false, fmt.Errorf("%w: response head: %v", framer.ErrFraming, err)
+	}
+	// The head reader may have over-read body bytes. They belong to this
+	// message and are inspected as one block before anything is written.
+	tail := rd.pending
+	rd.pending = nil
+	f, err := s.prepareResponse(ctx, head, ex.headReq)
+	if err != nil {
+		s.metrics.RejectPlugin()
+		return false, err
+	}
+	left, started, err := s.acceptFirstBody(ctx, dirResponse, tail, f.Length, false, nil)
+	if err != nil {
+		s.metrics.RejectPlugin()
+		return false, err
+	}
+	if err := writeAll(r.client, head, &r.rx, r.touch); err != nil {
+		return false, err
+	}
+	if len(tail) > 0 {
+		if err := writeAll(r.client, tail, &r.rx, r.touch); err != nil {
+			return false, err
+		}
+	}
+	if left > 0 {
+		if err := s.relayFirstBody(ctx, dirResponse, nil, r.server, left, started, r.client, buf, &r.rx, r.touch); err != nil {
+			s.metrics.RejectPlugin()
+			return false, err
+		}
+	}
+	if ex.reqLeft.Load() > 0 {
+		return true, nil
+	}
+	close(ex.respDone)
+	return false, nil
+}
+
 // prepareResponse parses one response head and dispatches its head event when
 // the plan asks for it.
 func (s *Session) prepareResponse(ctx context.Context, head []byte, headReq bool) (framer.Framing, error) {
@@ -265,7 +376,7 @@ func (s *Session) prepareResponse(ctx context.Context, head []byte, headReq bool
 	if !s.eng.Plan().Has(abi4.PhaseResponseHeaders) {
 		return f, nil
 	}
-	verdict, err := s.inspectHead(ctx, dirResponse, abi4.PhaseResponseHeaders, head, index[:n], &line, abi4.PreDialMeta{})
+	verdict, err := s.inspectHead(ctx, dirResponse, abi4.PhaseResponseHeaders, head, index[:n], &line, abi4.PreDialMeta{}, false)
 	if err != nil {
 		return framer.Framing{}, err
 	}
