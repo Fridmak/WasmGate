@@ -17,6 +17,7 @@ const (
 	handshakeRecord = 0x16
 	msgClientHello  = 0x01
 	extServerName   = 0x0000
+	extALPN         = 0x0010
 	nameTypeHost    = 0x00
 
 	// maxRecordPayload bounds how much of a single TLS record we buffer while
@@ -199,6 +200,66 @@ func PeekChunk(conn net.Conn, timeout time.Duration) (chunk []byte, wrapped net.
 // ClientHello and returns the raw server_name host_name slice inside rec.
 // It performs zero heap allocations (0 B/op, 0 allocs/op).
 func ParseClientHelloSNI(rec []byte) (host []byte, ok bool) {
+	exts, ok := clientHelloExtensions(rec)
+	if !ok {
+		return nil, false
+	}
+	for len(exts) >= 4 {
+		extType := binary.BigEndian.Uint16(exts[:2])
+		extLen := int(binary.BigEndian.Uint16(exts[2:4]))
+		exts = exts[4:]
+		if len(exts) < extLen {
+			return nil, false
+		}
+		extData := exts[:extLen]
+		exts = exts[extLen:]
+
+		if extType == extServerName {
+			return parseServerNameExt(extData)
+		}
+	}
+	return nil, false
+}
+
+// ParseClientHelloALPN parses a single TLS Handshake record containing a
+// ClientHello and returns the raw ALPN extension body (RFC 7301
+// ProtocolNameList) inside rec. The body starts with the two-byte list length
+// followed by one-byte-length protocol entries; it is the client's full offer,
+// not the protocol negotiated later.
+//
+// The extension body must be structurally valid: the list length must consume
+// the whole extension and every entry must fit. An empty offer returns the
+// two-byte zero list with ok=true. The returned slice aliases rec; callers that
+// outlive rec must copy it. The function performs zero heap allocations.
+func ParseClientHelloALPN(rec []byte) (proto []byte, ok bool) {
+	exts, ok := clientHelloExtensions(rec)
+	if !ok {
+		return nil, false
+	}
+	for len(exts) >= 4 {
+		extType := binary.BigEndian.Uint16(exts[:2])
+		extLen := int(binary.BigEndian.Uint16(exts[2:4]))
+		exts = exts[4:]
+		if len(exts) < extLen {
+			return nil, false
+		}
+		extData := exts[:extLen]
+		exts = exts[extLen:]
+
+		if extType == extALPN {
+			if !validALPNList(extData) {
+				return nil, false
+			}
+			return extData, true
+		}
+	}
+	return nil, false
+}
+
+// clientHelloExtensions returns the ClientHello extensions block bounded by
+// its own declared length. The returned slice aliases rec and is empty when
+// the ClientHello carries no extensions.
+func clientHelloExtensions(rec []byte) ([]byte, bool) {
 	if len(rec) < recordHeaderLen || rec[0] != handshakeRecord || rec[1] != 0x03 {
 		return nil, false
 	}
@@ -253,23 +314,29 @@ func ParseClientHelloSNI(rec []byte) (host []byte, ok bool) {
 	if len(exts) < extTotal {
 		return nil, false
 	}
-	exts = exts[:extTotal]
+	return exts[:extTotal], true
+}
 
-	for len(exts) >= 4 {
-		extType := binary.BigEndian.Uint16(exts[:2])
-		extLen := int(binary.BigEndian.Uint16(exts[2:4]))
-		exts = exts[4:]
-		if len(exts) < extLen {
-			return nil, false
-		}
-		extData := exts[:extLen]
-		exts = exts[extLen:]
-
-		if extType == extServerName {
-			return parseServerNameExt(extData)
-		}
+// validALPNList checks the ProtocolNameList framing. The list length must
+// cover the whole extension body and no entry may be empty or overrun it.
+func validALPNList(b []byte) bool {
+	if len(b) < 2 {
+		return false
 	}
-	return nil, false
+	listLen := int(binary.BigEndian.Uint16(b[:2]))
+	if listLen != len(b)-2 {
+		return false
+	}
+	list := b[2:]
+	for len(list) > 0 {
+		n := int(list[0])
+		list = list[1:]
+		if n == 0 || len(list) < n {
+			return false
+		}
+		list = list[n:]
+	}
+	return true
 }
 
 func parseServerNameExt(b []byte) ([]byte, bool) {
