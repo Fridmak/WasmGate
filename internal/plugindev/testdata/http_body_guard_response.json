@@ -1,0 +1,11 @@
+{
+  "name": "http-body-response",
+  "phase": "response_body",
+  "flags": ["first", "last"],
+  "block": "YWJjMTIz",
+  "state": "ZGlnaXRz",
+  "expect": {
+    "verdict": "allow",
+    "mutation": "YWJjKioq"
+  }
+}

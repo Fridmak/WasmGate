@@ -1,0 +1,180 @@
+package plugindev_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"wasmgate/internal/plugindev"
+)
+
+func exampleWasm(t *testing.T, name string) string {
+	t.Helper()
+	return filepath.Join("..", "..", "plugins", "examples", name, name+".wasm")
+}
+
+func loadFixture(t *testing.T, name string) plugindev.Fixture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	var fx plugindev.Fixture
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fx); err != nil {
+		t.Fatalf("decode fixture %s: %v", name, err)
+	}
+	return fx
+}
+
+func TestRunReferenceGuests(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		guest     string
+		fixture   string
+		want      int32
+		mutation  string
+		hasMutate bool
+		state     string
+		hasState  bool
+	}{
+		{
+			name: "ipguard allow", guest: "ipguard", fixture: "ipguard_allow.json",
+			want: 0,
+		},
+		{
+			name: "ipguard deny", guest: "ipguard", fixture: "ipguard_deny.json",
+			want: 1,
+		},
+		{
+			name: "http_guard allow with built headers", guest: "http_guard", fixture: "http_guard_allow.json",
+			want: 0,
+		},
+		{
+			name: "http_guard deny", guest: "http_guard", fixture: "http_guard_deny.json",
+			want: 1,
+		},
+		{
+			name: "http_body_guard request head", guest: "http_body_guard", fixture: "http_body_guard_request_head.json",
+			want: 0,
+		},
+		{
+			name: "http_body_guard request body state", guest: "http_body_guard", fixture: "http_body_guard_request.json",
+			want: 0, state: "hello", hasState: true,
+		},
+		{
+			name: "http_body_guard request body clears state", guest: "http_body_guard", fixture: "http_body_guard_request_last.json",
+			want: 0, state: "", hasState: true,
+		},
+		{
+			name: "http_body_guard response head state", guest: "http_body_guard", fixture: "http_body_guard_response_head.json",
+			want: 0, state: "digits", hasState: true,
+		},
+		{
+			name: "http_body_guard response mutation", guest: "http_body_guard", fixture: "http_body_guard_response.json",
+			want: 0, mutation: "abc***", hasMutate: true,
+		},
+		{
+			name: "stream_guard allow", guest: "stream_guard", fixture: "stream_guard_allow.json",
+			want: 0,
+		},
+		{
+			name: "stream_guard deny", guest: "stream_guard", fixture: "stream_guard_deny.json",
+			want: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := loadFixture(t, tc.fixture)
+			res, err := plugindev.Run(context.Background(), exampleWasm(t, tc.guest), fx)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if int32(res.Verdict) != tc.want {
+				t.Fatalf("verdict = %d (%s), want %d", res.Verdict, plugindev.VerdictName(res.Verdict), tc.want)
+			}
+			if tc.hasMutate {
+				if res.Mutation == nil || string(*res.Mutation) != tc.mutation {
+					t.Fatalf("mutation = %v, want %q", res.Mutation, tc.mutation)
+				}
+			} else if res.Mutation != nil {
+				t.Fatalf("unexpected mutation %q", *res.Mutation)
+			}
+			if tc.hasState {
+				if res.State == nil || string(*res.State) != tc.state {
+					t.Fatalf("state = %v, want %q", res.State, tc.state)
+				}
+			}
+			if tc.guest != "http_body_guard" && res.State != nil {
+				t.Fatalf("unexpected state %q", *res.State)
+			}
+			if res.Discarded {
+				t.Fatal("healthy guest instance was discarded")
+			}
+			if res.Spans != nil || res.HeaderOps != nil {
+				t.Fatalf("spans/header ops are not part of the current ABI: %#v %#v", res.Spans, res.HeaderOps)
+			}
+		})
+	}
+}
+
+func TestRunExpectMismatchNamesTheField(t *testing.T) {
+	fx := loadFixture(t, "ipguard_allow.json")
+	wantDeny := plugindev.ExpectVerdict{Value: 1}
+	fx.Expect.Verdict = &wantDeny
+
+	_, err := plugindev.Run(context.Background(), exampleWasm(t, "ipguard"), fx)
+	if err == nil {
+		t.Fatal("expected a verdict mismatch")
+	}
+	for _, part := range []string{"verdict", "want deny", "got allow", fx.Name} {
+		if !strings.Contains(err.Error(), part) {
+			t.Fatalf("error %q does not mention %q", err, part)
+		}
+	}
+}
+
+func TestRunRejectsUnknownPhase(t *testing.T) {
+	fx := plugindev.Fixture{Phase: "request_magic"}
+	_, err := plugindev.Run(context.Background(), exampleWasm(t, "http_guard"), fx)
+	if err == nil || !strings.Contains(err.Error(), "unknown phase") {
+		t.Fatalf("error = %v, want unknown phase", err)
+	}
+}
+
+func TestRunLimitsRejectNegativeValuesBeforeLoad(t *testing.T) {
+	fx := plugindev.Fixture{Phase: plugindev.PhaseOpaque, Block: []byte("hello")}
+	_, err := plugindev.RunWithLimits(context.Background(), "does-not-exist.wasm", fx, plugindev.Limits{Timeout: -time.Second})
+	if err == nil || !strings.Contains(err.Error(), "must not be negative") {
+		t.Fatalf("error = %v, want a limits error", err)
+	}
+}
+
+func TestRunRejectsHeadersOnNonHeaderPhase(t *testing.T) {
+	fx := plugindev.Fixture{
+		Phase:   plugindev.PhaseOpaque,
+		Block:   []byte("hello"),
+		Headers: []string{"Host: example.test"},
+	}
+	_, err := plugindev.Run(context.Background(), exampleWasm(t, "stream_guard"), fx)
+	if err == nil || !strings.Contains(err.Error(), "headers is valid only") {
+		t.Fatalf("error = %v, want a headers/phase error", err)
+	}
+}
+
+func TestRunReportsLoadFailure(t *testing.T) {
+	fx := plugindev.Fixture{Phase: plugindev.PhaseRequestHeaders}
+	_, err := plugindev.Run(context.Background(), "missing.wasm", fx)
+	if err == nil {
+		t.Fatal("expected a load error")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want a missing-file cause", err)
+	}
+}
