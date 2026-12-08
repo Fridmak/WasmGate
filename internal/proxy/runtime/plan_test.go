@@ -7,6 +7,7 @@ import (
 	"wasmgate/internal/config"
 	"wasmgate/internal/config/configtest"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/session"
 )
 
 func TestV3L7ModulesRejected(t *testing.T) {
@@ -106,6 +107,63 @@ func TestV4StreamRejectsRoutePools(t *testing.T) {
 	}
 }
 
+// TestResolveHTTPPipeline covers the http-only keys at resolution time. Config
+// validation has the same table, but a programmatic configuration can reach
+// the registry without it, and the registry must still fail fast.
+func TestResolveHTTPPipeline(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*config.PluginConfig)
+		head    session.HeadPolicy
+		scope   session.StateScope
+		model   session.StateModel
+		routes  int
+		wantErr bool
+	}{
+		{name: "defaults", head: session.HeadFirst, scope: session.ScopeMessage, model: session.StateEnvelope},
+		{name: "each", mutate: func(pc *config.PluginConfig) { pc.HeadPolicy = config.HeadPolicyEach }, head: session.HeadEach, scope: session.ScopeMessage, model: session.StateEnvelope},
+		{name: "connection", mutate: func(pc *config.PluginConfig) { pc.StateScope = config.StateScopeConnection }, head: session.HeadFirst, scope: session.ScopeConnection, model: session.StateEnvelope},
+		{name: "pinned", mutate: func(pc *config.PluginConfig) {
+			pc.StateScope = config.StateScopeConnection
+			pc.StateModel = config.StateModelPinned
+		}, head: session.HeadFirst, scope: session.ScopeConnection, model: session.StatePinned},
+		{name: "routes first", mutate: func(pc *config.PluginConfig) { pc.RoutePools = []string{"web"} }, routes: 1, head: session.HeadFirst, scope: session.ScopeMessage, model: session.StateEnvelope},
+		{name: "routes each", mutate: func(pc *config.PluginConfig) {
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.RoutePools = []string{"web"}
+		}, wantErr: true},
+		{name: "pinned message", mutate: func(pc *config.PluginConfig) { pc.StateModel = config.StateModelPinned }, wantErr: true},
+		{name: "unknown head", mutate: func(pc *config.PluginConfig) { pc.HeadPolicy = "some" }, wantErr: true},
+		{name: "unknown scope", mutate: func(pc *config.PluginConfig) { pc.StateScope = "forever" }, wantErr: true},
+		{name: "unknown model", mutate: func(pc *config.PluginConfig) { pc.StateModel = "shared" }, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			if tc.mutate != nil {
+				tc.mutate(&pc)
+			}
+			pipeline, opts, err := resolvePluginPlan(pc)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolve accepted %+v (pipeline %+v)", pc, pipeline)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if pipeline.Mode != PluginHTTP || pipeline.HeadPolicy != tc.head ||
+				pipeline.StateScope != tc.scope || pipeline.StateModel != tc.model {
+				t.Fatalf("pipeline = %+v, want head=%d scope=%d model=%d", pipeline, tc.head, tc.scope, tc.model)
+			}
+			if opts.RoutePools != tc.routes {
+				t.Fatalf("route pools = %d, want %d", opts.RoutePools, tc.routes)
+			}
+		})
+	}
+}
+
 // TestV4FeatureMatrix documents the production mapping from every data-plane
 // mode to one ABI v4 plan. This is intentionally a snapshot-level test: the
 // proxy must reject an unsupported combination before serving a connection.
@@ -126,6 +184,13 @@ func TestV4FeatureMatrix(t *testing.T) {
 			abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHeaders},
 		{"both-body", config.DataModeHeaders, config.BodyPolicyBoth,
 			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHeaders},
+		{"http", config.DataModeHTTP, "", abi4.InspectRequestHeaders, PluginHTTP},
+		{"http-request-body", config.DataModeHTTP, config.BodyPolicyRequest,
+			abi4.InspectRequestHeaders | abi4.InspectRequestBody, PluginHTTP},
+		{"http-response-body", config.DataModeHTTP, config.BodyPolicyResponse,
+			abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHTTP},
+		{"http-both-body", config.DataModeHTTP, config.BodyPolicyBoth,
+			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHTTP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := validated(t, edgeConfig([]string{backend}, func(lc *config.ListenerConfig) {

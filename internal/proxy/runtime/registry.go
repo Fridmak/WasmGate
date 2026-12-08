@@ -14,6 +14,7 @@ import (
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/proxy/backend"
 	"wasmgate/internal/proxy/budget"
+	"wasmgate/internal/proxy/session"
 	"wasmgate/internal/ratelimit"
 )
 
@@ -59,12 +60,20 @@ const (
 	PluginHeaders
 	PluginOnce
 	PluginStream
+	PluginHTTP
 )
 
+// PluginPipeline is the resolved data-path behaviour of one listener. The
+// mode and body decisions are resolved once per snapshot; the data path never
+// parses configuration strings.
 type PluginPipeline struct {
 	Mode        PluginMode
 	Body        bool
 	ReplaceBody bool
+	// HeadPolicy, StateScope and StateModel apply to PluginHTTP only.
+	HeadPolicy session.HeadPolicy
+	StateScope session.StateScope
+	StateModel session.StateModel
 }
 
 func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, error) {
@@ -75,6 +84,13 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		p.Mode, opts.Plan = PluginLifecycle, abi4.InspectLifecycle
 	case config.DataModeHeaders:
 		p.Mode, opts.Plan = PluginHeaders, abi4.InspectRequestHeaders
+	case config.DataModeHTTP:
+		p.Mode, opts.Plan = PluginHTTP, abi4.InspectRequestHeaders
+		head, scope, model, err := resolveHTTPSession(pc)
+		if err != nil {
+			return p, opts, err
+		}
+		p.HeadPolicy, p.StateScope, p.StateModel = head, scope, model
 	case config.DataModeOnce:
 		p.Mode, opts.Plan = PluginOnce, abi4.InspectOpaqueStream
 	case config.DataModeStream:
@@ -82,13 +98,15 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 	default:
 		return p, opts, fmt.Errorf("unsupported data_mode %q", pc.DataMode)
 	}
-	if p.Mode == PluginHeaders || p.Mode == PluginOnce {
+	switch {
+	case p.Mode == PluginHeaders, p.Mode == PluginOnce,
+		p.Mode == PluginHTTP && p.HeadPolicy == session.HeadFirst:
 		opts.RoutePools = len(pc.RoutePools)
-	} else if len(pc.RoutePools) != 0 {
-		return p, opts, errors.New("route_pools requires data_mode once or headers")
+	case len(pc.RoutePools) != 0:
+		return p, opts, errors.New("route_pools requires data_mode once, headers or http with head_policy first")
 	}
-	if pc.BodyPolicy != "" && p.Mode != PluginHeaders {
-		return p, opts, errors.New("body_policy requires data_mode headers")
+	if pc.BodyPolicy != "" && p.Mode != PluginHeaders && p.Mode != PluginHTTP {
+		return p, opts, errors.New("body_policy requires data_mode headers or http")
 	}
 	switch pc.BodyPolicy {
 	case "":
@@ -114,6 +132,40 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		return p, opts, fmt.Errorf("unsupported mutation_policy %q", pc.MutationPolicy)
 	}
 	return p, opts, nil
+}
+
+// resolveHTTPSession maps the http-only keys. Config validation applies the
+// same defaults and refusals, but a programmatic PluginConfig can reach the
+// registry without Validate, so the resolution is fail-fast here too.
+func resolveHTTPSession(pc config.PluginConfig) (session.HeadPolicy, session.StateScope, session.StateModel, error) {
+	head := session.HeadFirst
+	switch pc.HeadPolicy {
+	case "", config.HeadPolicyFirst:
+	case config.HeadPolicyEach:
+		head = session.HeadEach
+	default:
+		return 0, 0, 0, fmt.Errorf("unsupported head_policy %q", pc.HeadPolicy)
+	}
+	scope := session.ScopeMessage
+	switch pc.StateScope {
+	case "", config.StateScopeMessage:
+	case config.StateScopeConnection:
+		scope = session.ScopeConnection
+	default:
+		return 0, 0, 0, fmt.Errorf("unsupported state_scope %q", pc.StateScope)
+	}
+	model := session.StateEnvelope
+	switch pc.StateModel {
+	case "", config.StateModelEnvelope:
+	case config.StateModelPinned:
+		model = session.StatePinned
+	default:
+		return 0, 0, 0, fmt.Errorf("unsupported state_model %q", pc.StateModel)
+	}
+	if model == session.StatePinned && scope != session.ScopeConnection {
+		return 0, 0, 0, errors.New("state_model pinned requires state_scope connection")
+	}
+	return head, scope, model, nil
 }
 
 func newRegistry() *registry {
@@ -217,6 +269,9 @@ func samePluginConfig(a, b config.PluginConfig) bool {
 		a.MutationPolicy == b.MutationPolicy &&
 		a.MaxHeaderBytes == b.MaxHeaderBytes &&
 		a.InspectTimeout == b.InspectTimeout &&
+		a.HeadPolicy == b.HeadPolicy &&
+		a.StateScope == b.StateScope &&
+		a.StateModel == b.StateModel &&
 		a.HookBudgetPerConn == b.HookBudgetPerConn &&
 		a.HookBudgetPerSecond == b.HookBudgetPerSecond &&
 		slices.Equal(a.RoutePools, b.RoutePools) &&
