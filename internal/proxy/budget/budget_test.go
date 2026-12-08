@@ -149,6 +149,40 @@ func TestEngineGatesOnEvent(t *testing.T) {
 	}
 }
 
+// TestEnginePinnedBudget covers the pinned state model: a reserved instance
+// goes through the same gate as pooled calls and cannot escape the budget.
+func TestEnginePinnedBudget(t *testing.T) {
+	eng := loadStreamGuard(t)
+	defer eng.Release()
+
+	metrics := observe.NewMetrics()
+	b := NewConnBudget(time.Second)
+	e := &Engine{Engine: eng, Budget: b, Metrics: metrics, Listener: "edge"}
+	pinned, err := e.Pin(context.Background())
+	if err != nil {
+		t.Fatalf("Pin: %v", err)
+	}
+	defer pinned.Close()
+
+	flags := abi4.FlagFirst | abi4.FlagClientToServer
+	event := abi4.Event{Block: []byte("hello")}
+	if result, err := pinned.OnEventResult(context.Background(), 1, abi4.PhaseOpaqueStream, flags, event); err != nil || result.Verdict != abi4.VerdictAllow {
+		t.Fatalf("pinned event = (%+v, %v), want allow", result, err)
+	}
+	if got := metrics.Snapshot().PluginEventAllow; got != 1 {
+		t.Fatalf("guest allow count = %d, want 1", got)
+	}
+
+	b.Charge(time.Second)
+	result, err := pinned.OnEventResult(context.Background(), 1, abi4.PhaseOpaqueStream, flags, event)
+	if err != nil || result.Verdict != abi4.VerdictDeny {
+		t.Fatalf("exhausted pinned event = (%+v, %v), want a plain deny", result, err)
+	}
+	if got := metrics.Snapshot().BudgetDenied["edge"]; got != 1 {
+		t.Fatalf("budget denied metric = %d, want 1", got)
+	}
+}
+
 // TestEngineOvershootAtMostOneCall covers A7 from the other side: the call
 // that crosses the limit is allowed to finish (overshoot one call), and the
 // next call is refused without reaching the guest.

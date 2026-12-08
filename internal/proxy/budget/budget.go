@@ -319,6 +319,58 @@ func (e *Engine) OnEvent(ctx context.Context, connID uint64, phase abi4.Phase, f
 	return result.Verdict, err
 }
 
+// Pinned is a budget-decorated pinned instance. Every event goes through the
+// same per-connection and per-listener gate as the pooled engine, so a pinned
+// connection cannot escape the budget that bounds every other connection.
+type Pinned struct {
+	inner abi4.PinnedEngine
+	owner *Engine
+}
+
+var _ abi4.PinnedEngine = (*Pinned)(nil)
+
+// Pin reserves a pinned guest instance and returns it behind the budget gate.
+// The caller must Close the result; Close destroys the underlying instance.
+func (e *Engine) Pin(ctx context.Context) (abi4.PinnedEngine, error) {
+	if e == nil || e.Engine == nil {
+		return nil, errors.New("budget: nil engine")
+	}
+	inner, err := e.Engine.Pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Pinned{inner: inner, owner: e}, nil
+}
+
+// Plan returns the decorated engine's inspection plan.
+func (p *Pinned) Plan() abi4.Plan { return p.owner.Plan() }
+
+// Caps returns the decorated engine's guest capabilities.
+func (p *Pinned) Caps() abi4.Caps { return p.owner.Caps() }
+
+// OnEventResult gates the call on both budgets, invokes the pinned guest and
+// charges only the measured guest span.
+func (p *Pinned) OnEventResult(ctx context.Context, connID uint64, phase abi4.Phase, flags abi4.Flags, ev abi4.Event) (abi4.EventResult, error) {
+	e := p.owner
+	if e.Budget != nil && e.Budget.Exhausted() {
+		return e.denyBudget()
+	}
+	now := e.now()
+	if e.Listen != nil && !e.Listen.Allow(now) {
+		return e.denyBudget()
+	}
+	result, err := p.inner.OnEventResult(ctx, connID, phase, flags, ev)
+	e.Budget.Charge(result.Elapsed)
+	if e.Listen != nil {
+		e.Listen.Charge(e.now(), result.Elapsed)
+	}
+	e.Metrics.PluginEventVerdict(classify(result.Verdict, err))
+	return result, err
+}
+
+// Close destroys the pinned instance. It is safe to call twice.
+func (p *Pinned) Close() error { return p.inner.Close() }
+
 // OnRequestHeaders validates and indexes a complete request head, then
 // dispatches it through the budget gate.
 func (e *Engine) OnRequestHeaders(ctx context.Context, connID uint64, block []byte) (abi4.Verdict, error) {
