@@ -52,10 +52,10 @@ func TestEngineMetadataAndInvalidFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lifecycle.OnAccept(context.Background(), nil, 0); err != nil {
+	if _, _, err := lifecycle.OnAccept(context.Background(), nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := lifecycle.OnCloseConn(context.Background(), 1, nil, 0, 0); err != nil {
+	if _, err := lifecycle.OnCloseConn(context.Background(), 1, nil, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	lifecycle.Release()

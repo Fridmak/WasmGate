@@ -25,10 +25,10 @@ func TestEngineLifecycle(t *testing.T) {
 		t.Fatalf("New allow: %v", err)
 	}
 	defer e.Close(ctx)
-	if v, err := e.OnAccept(ctx, net.IPv4(127, 0, 0, 1), 1234); err != nil || v != VerdictAllow {
+	if v, _, err := e.OnAccept(ctx, net.IPv4(127, 0, 0, 1), 1234); err != nil || v != VerdictAllow {
 		t.Fatalf("allow lifecycle = (%v, %v)", v, err)
 	}
-	if err := e.OnCloseConn(ctx, 1, net.IPv4(127, 0, 0, 1), 10, 20); err != nil {
+	if _, err := e.OnCloseConn(ctx, 1, net.IPv4(127, 0, 0, 1), 10, 20); err != nil {
 		t.Fatalf("on_close: %v", err)
 	}
 
@@ -37,7 +37,7 @@ func TestEngineLifecycle(t *testing.T) {
 		t.Fatalf("New deny: %v", err)
 	}
 	defer deny.Close(ctx)
-	if v, err := deny.OnAccept(ctx, net.IPv4(127, 0, 0, 99), 1234); err != nil || v != VerdictDeny {
+	if v, _, err := deny.OnAccept(ctx, net.IPv4(127, 0, 0, 99), 1234); err != nil || v != VerdictDeny {
 		t.Fatalf("deny lifecycle = (%v, %v)", v, err)
 	}
 }
