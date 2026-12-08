@@ -221,7 +221,6 @@ var (
 	errDenied         = errors.New("proxy: message rejected by wasm on_event hook")
 	errPinnedModel    = errors.New("proxy: state_model pinned requires a pinning engine")
 	errPinnedScope    = errors.New("proxy: state_model pinned requires state_scope connection")
-	errNoAdapter      = errors.New("proxy: no body adapter for this framing")
 )
 
 // Session is one HTTP/1 connection under inspection. It is created before the
