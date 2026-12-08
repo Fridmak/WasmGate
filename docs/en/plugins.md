@@ -12,6 +12,7 @@ capability bits, and wire layout, see the [ABI v4 contract](plugin-abi-v4.md).
 | omitted | L4 `on_accept`, `on_close` or `on_close_ex` | No |
 | `once` | First opaque client read, before dialing | Yes |
 | `headers` | Complete, indexed HTTP/1 request head before dialing | Yes |
+| `http` | Every request and response of a keep-alive HTTP/1 connection | With `head_policy: first` only |
 | `stream` | Opaque reads in both directions | No |
 
 - Without a body policy, `headers` inspects **only the opening request**;
@@ -19,6 +20,15 @@ capability bits, and wire layout, see the [ABI v4 contract](plugin-abi-v4.md).
   be HTTP/1.0 or HTTP/1.1, use CRLF, and fit `max_header_bytes` (default 16 KiB)
   and 512 fields. `inspect_timeout` bounds head collection; `timeout` must
   be positive for a headers listener.
+- `http` keeps one connection for many messages. With `head_policy: first`
+  (the default) it inspects the first request and either hands the connection
+  to the opaque relay (no `body_policy`) or runs one framed exchange. With
+  `head_policy: each` it inspects every request head, and the connection
+  stays open until a peer closes it, a verdict denies a message, or a framing
+  error ends it. Exactly one request is in flight: the next head is read only
+  after the previous response is forwarded, so pipelined request bytes wait in
+  the connection buffer. A final response that arrives before the upload ends
+  closes the connection. `route_pools` is refused with `each`.
 - `once` is a first-read routing hint, not complete message inspection.
   `stream` sees read boundaries, not messages. Both are read-only. With
   `idle_timeout: 0`, `once` and header-only listeners can resume Linux splice.
@@ -74,11 +84,25 @@ plugin:
   hook_budget_per_conn: 250ms
 ```
 
-**Any `body_policy` limits the connection to one HTTP/1 exchange.** Both
-directions enforce framing; the policy only selects which body events the
-guest sees. `response` and `both` also dispatch the response head. The proxy
-closes both sockets after the first final response, even if the backend
-keeps its socket open. Headers are not rewritten to advertise the close.
+**In `headers` mode any `body_policy` limits the connection to one HTTP/1
+exchange.** In `http` mode every message is framed and inspected, and the
+connection stays open. The policy only selects which body events the guest
+sees; framing is enforced in both directions either way. A `headers` exchange
+closes both sockets after the first final response, even if the backend keeps
+its socket open; `http` closes only on a deny, a framing error, an early final
+response during an unfinished upload, or a peer close. Headers are not
+rewritten to advertise a close.
+
+```yaml
+plugin:
+  path: "../plugins/examples/http_guard/http_guard.wasm"
+  data_mode: http
+  head_policy: each          # first (default) | each
+  state_scope: connection    # message (default) | connection
+  state_model: envelope      # envelope (default) | pinned
+  body_policy: both
+  hook_budget_per_conn: 250ms
+```
 
 - A request without `Content-Length` has no body. A response must have a
   single valid `Content-Length`, except for HEAD and statuses 204, 205 and
@@ -100,9 +124,18 @@ keeps its socket open. Headers are not rewritten to advertise the close.
   cannot be recalled on a later rejection. The proxy does not decode content
   encodings or update application-level checksums/signatures.
 - State is optional. Guests declaring both state capabilities can keep small,
-  separate state values per connection and direction. State is applied only
-  after a valid allowed result. Do not use persisted Wasm globals as session
-  state: pooled instances can be reused across connections.
+  separate state values per direction. `state_scope` selects the lifetime:
+  `message` (default) resets a direction's state at each head of that
+  direction; `connection` keeps it until the connection closes. State is
+  applied only after a valid allowed result; a deny keeps the previous state.
+  `state_model` selects ownership: `envelope` (default) carries state in the
+  ABI sections and returns the guest instance to the pool after every call;
+  `pinned` keeps one instance for the connection and the guest stores state in
+  its own memory. `pinned` requires `state_scope: connection`, because the
+  kernel cannot reset guest memory at a message boundary. In both models the
+  state of one connection is never readable by another; this is an invariant,
+  not a warning. Do not use persisted Wasm globals as session state in
+  `envelope` mode: pooled instances are reused across connections.
 
 ## Sandbox and migration
 
@@ -126,9 +159,9 @@ every v3 feature. The following v3 behaviours are intentionally absent:
 
 - no mutation of opaque `stream` chunks; replacements are limited to
   `body_policy` body events with `mutation_policy: replace`;
-- no persistent state passed between arbitrary stream chunks, and no
-  keep-alive request/response state across exchanges; state exists only for
-  the header/body phases selected by `body_policy`;
+- no persistent state passed between arbitrary stream chunks; keep-alive
+  state exists only in `http` mode, with the lifetime and ownership chosen by
+  `state_scope` and `state_model`;
 - no fallback from `on_headers` to `on_data` hooks; a module must export the
   v4 `on_event` surface for its declared plan.
 
