@@ -1,0 +1,9 @@
+{
+  "name": "stream-guard-allow",
+  "phase": "opaque",
+  "flags": ["first", "client_to_server"],
+  "block": "aGVsbG8=",
+  "expect": {
+    "verdict": "allow"
+  }
+}

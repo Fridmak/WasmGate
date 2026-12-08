@@ -1,0 +1,10 @@
+{
+  "name": "http-body-request-last",
+  "phase": "request_body",
+  "flags": ["first", "last"],
+  "block": "aGVsbG8=",
+  "expect": {
+    "verdict": "allow",
+    "state": ""
+  }
+}
