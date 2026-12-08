@@ -349,7 +349,7 @@ func invokeHandlerPayload(t *testing.T, h *Handler, payload []byte) {
 	go func() { _, _ = clientSide.Write(payload) }()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(handlerLivenessTimeout):
 		t.Fatal("handler did not reject the plugin verdict")
 	}
 	_ = clientSide.Close()
