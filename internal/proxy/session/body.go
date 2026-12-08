@@ -117,6 +117,9 @@ func (r *connReader) readHead(max int, timeout time.Duration) ([]byte, error) {
 			continue
 		}
 		if err != nil {
+			if errors.Is(err, io.EOF) && len(r.pending) > 0 {
+				return nil, fmt.Errorf("%w: incomplete head: %w", framer.ErrFraming, err)
+			}
 			return nil, err
 		}
 	}

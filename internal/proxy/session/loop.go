@@ -126,7 +126,7 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 		if !first {
 			h, err := rd.readHead(s.o.MaxHeader, s.o.InspectTimeout)
 			if err != nil {
-				if errors.Is(err, io.EOF) {
+				if err == io.EOF {
 					return nil
 				}
 				s.metrics.HeaderIncomplete()

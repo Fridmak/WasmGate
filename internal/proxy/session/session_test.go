@@ -13,6 +13,7 @@ import (
 	"time"
 
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/framer"
 )
 
 // fakeCall is one recorded engine call. block and state are owned copies.
@@ -530,6 +531,31 @@ func TestSessionBodyDeniedForwardsNoBody(t *testing.T) {
 	}
 	if out := h.wait(t); !errors.Is(out.err, errDenied) {
 		t.Fatalf("session error = %v, want deny", out.err)
+	}
+}
+
+func TestSessionIncompleteHeadCloses(t *testing.T) {
+	req1 := "GET /one HTTP/1.1\r\nHost: example.test\r\n\r\n"
+	partial := "GET /two HTTP/1.1\r\nHost: example.test"
+	resp1 := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	eng := &fakeEngine{plan: abi4.InspectRequestHeaders}
+	h := newHarness(t, eng, Options{HeadPolicy: HeadEach}, []byte(req1), []byte(req1+partial), nil)
+	h.closeWrite(t)
+	go func() {
+		if _, err := readOneRequest(h.backend); err != nil {
+			return
+		}
+		_, _ = h.backend.Write([]byte(resp1))
+	}()
+	clientBytes, err := io.ReadAll(h.client)
+	if err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if string(clientBytes) != resp1 {
+		t.Fatalf("client received %q, want the first response", clientBytes)
+	}
+	if out := h.wait(t); !errors.Is(out.err, framer.ErrFraming) {
+		t.Fatalf("session error = %v, want a framing error", out.err)
 	}
 }
 
