@@ -30,7 +30,7 @@ func copyFile(t *testing.T, src, dst string) {
 func TestPluginRunHumanReport(t *testing.T) {
 	code, stdout, stderr := runPlugin(t, "run",
 		"--wasm", filepath.Join("..", "..", "plugins", "examples", "http_guard", "http_guard.wasm"),
-		"--fixture", filepath.Join("..", "..", "internal", "plugindev", "testdata", "http_guard_allow.json"),
+		"--fixture", filepath.Join("..", "..", "internal", "plugindev", "testdata", "http_guard", "allow.json"),
 	)
 	if code != 0 {
 		t.Fatalf("exit = %d, stderr = %s", code, stderr)
@@ -45,7 +45,7 @@ func TestPluginRunHumanReport(t *testing.T) {
 func TestPluginRunJSONReport(t *testing.T) {
 	code, stdout, stderr := runPlugin(t, "run",
 		"--wasm", filepath.Join("..", "..", "plugins", "examples", "http_guard", "http_guard.wasm"),
-		"--fixture", filepath.Join("..", "..", "internal", "plugindev", "testdata", "http_guard_allow.json"),
+		"--fixture", filepath.Join("..", "..", "internal", "plugindev", "testdata", "http_guard", "allow.json"),
 		"--json",
 	)
 	if code != 0 {
@@ -66,7 +66,7 @@ func TestPluginRunJSONReport(t *testing.T) {
 
 func TestPluginTestSummaryAndExitCode(t *testing.T) {
 	fixtures := t.TempDir()
-	pass := filepath.Join("..", "..", "internal", "plugindev", "testdata", "ipguard_allow.json")
+	pass := filepath.Join("..", "..", "internal", "plugindev", "testdata", "ipguard", "allow.json")
 	copyFile(t, pass, filepath.Join(fixtures, "pass.json"))
 	raw, err := os.ReadFile(pass)
 	if err != nil {
@@ -120,7 +120,7 @@ func TestPluginTestSummaryAndExitCode(t *testing.T) {
 
 func TestPluginTestAllPassReturnsZero(t *testing.T) {
 	fixtures := t.TempDir()
-	pass := filepath.Join("..", "..", "internal", "plugindev", "testdata", "ipguard_allow.json")
+	pass := filepath.Join("..", "..", "internal", "plugindev", "testdata", "ipguard", "allow.json")
 	copyFile(t, pass, filepath.Join(fixtures, "pass.json"))
 
 	code, stdout, stderr := runPlugin(t, "test",
