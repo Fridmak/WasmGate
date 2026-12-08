@@ -145,6 +145,45 @@ pools:
 	}
 }
 
+// TestLoadParsesAcceptRateAndLifetime covers the new top-level accept_rate
+// block and the per-listener max_conn_lifetime key.
+func TestLoadParsesAcceptRateAndLifetime(t *testing.T) {
+	path := write(t, `
+version: 1
+accept_rate:
+  per_second: 100
+  burst: 20
+listeners:
+  - name: edge
+    addr: "127.0.0.1:0"
+    upstream_pool: web
+    max_conn_lifetime: 90s
+    plugin:
+      path: "edge.wasm"
+      hook_budget_per_conn: 250ms
+      hook_budget_per_second: 2s
+pools:
+  web:
+    servers: ["127.0.0.1:9000"]
+`)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.AcceptRate.PerSecond != 100 || cfg.AcceptRate.Burst != 20 {
+		t.Fatalf("accept_rate = %+v", cfg.AcceptRate)
+	}
+	if got := cfg.Listeners[0].MaxConnLifetime; got != 90*time.Second {
+		t.Fatalf("max_conn_lifetime = %s, want 90s", got)
+	}
+	if got := cfg.Listeners[0].Plugin.HookBudgetPerConn; got != 250*time.Millisecond {
+		t.Fatalf("hook_budget_per_conn = %s, want 250ms", got)
+	}
+	if got := cfg.Listeners[0].Plugin.HookBudgetPerSecond; got != 2*time.Second {
+		t.Fatalf("hook_budget_per_second = %s, want 2s", got)
+	}
+}
+
 func TestLoadMissingFileFails(t *testing.T) {
 	if _, err := config.Load(filepath.Join(t.TempDir(), "absent.yaml")); err == nil {
 		t.Fatal("Load of a missing file returned nil, want an error")

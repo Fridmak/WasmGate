@@ -193,6 +193,73 @@ func TestListenerValidateRejectsBadAddr(t *testing.T) {
 	}
 }
 
+// TestListenerValidateRequiresHookBudget covers invariant I1.5: every
+// listener with a plugin needs a positive hook_budget_per_conn, in every data
+// mode and for L4-only lifecycle listeners. There is no default.
+func TestListenerValidateRequiresHookBudget(t *testing.T) {
+	for _, mode := range []string{"", config.DataModeOnce, config.DataModeHeaders, config.DataModeStream} {
+		l := config.ListenerConfig{
+			Name:         "edge",
+			Addr:         "127.0.0.1:0",
+			UpstreamPool: "web",
+			Plugin:       config.PluginConfig{Wasm: []byte{0}, DataMode: mode, Timeout: time.Second},
+		}
+		if err := l.Validate(); err == nil {
+			t.Fatalf("mode %q: plugin listener without hook_budget_per_conn was accepted", mode)
+		}
+
+		l.Plugin.HookBudgetPerConn = time.Minute
+		if err := l.Validate(); err != nil {
+			t.Fatalf("mode %q: valid plugin listener rejected: %v", mode, err)
+		}
+	}
+}
+
+func TestListenerValidateRejectsNegativeLifetimeAndBudgets(t *testing.T) {
+	valid := config.ListenerConfig{
+		Name:         "edge",
+		Addr:         "127.0.0.1:0",
+		UpstreamPool: "web",
+		Plugin:       config.PluginConfig{Wasm: []byte{0}, HookBudgetPerConn: time.Minute},
+	}
+	negLifetime := valid
+	negLifetime.MaxConnLifetime = -time.Second
+	negConnBudget := valid
+	negConnBudget.Plugin.HookBudgetPerConn = -time.Second
+	negSecondBudget := valid
+	negSecondBudget.Plugin.HookBudgetPerSecond = -time.Second
+
+	cases := map[string]config.ListenerConfig{
+		"negative lifetime":      negLifetime,
+		"negative conn budget":   negConnBudget,
+		"negative second budget": negSecondBudget,
+	}
+	for name, l := range cases {
+		if err := l.Validate(); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+	}
+}
+
+func TestAcceptRateValidate(t *testing.T) {
+	if err := (config.AcceptRate{}).Validate(); err != nil {
+		t.Fatalf("zero accept_rate rejected: %v", err)
+	}
+	if err := (config.AcceptRate{PerSecond: 10, Burst: 20}).Validate(); err != nil {
+		t.Fatalf("valid accept_rate rejected: %v", err)
+	}
+	for name, a := range map[string]config.AcceptRate{
+		"negative rate":  {PerSecond: -1, Burst: 1},
+		"negative burst": {PerSecond: 1, Burst: -1},
+		"missing burst":  {PerSecond: 10},
+		"missing rate":   {Burst: 10},
+	} {
+		if err := a.Validate(); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+	}
+}
+
 func TestListenerValidateDefaultsRateWindow(t *testing.T) {
 	l := config.ListenerConfig{
 		Name:         "edge",
