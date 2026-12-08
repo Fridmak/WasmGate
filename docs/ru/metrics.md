@@ -51,6 +51,10 @@ deployments/observability/
 | `wasmgate_connections_limit_rejected_total` | counter | отказы по `max_conns` |
 | `wasmgate_connections_rate_rejected_total` | counter | отказы по per-IP/concurrency лимитам |
 | `wasmgate_connections_plugin_rejected_total` | counter | отказы WASM-плагином |
+| `wasmgate_connections_lifetime_closed_total` | counter | закрытия по `max_conn_lifetime` |
+| `wasmgate_connections_accept_rejected_total` | counter | сокеты, отклонённые глобальным `accept_rate` |
+| `wasmgate_plugin_verdicts_total{phase,verdict}` | counter | вызовы хуков гостя: `phase` — `on_accept`, `on_event` или `on_close`; `verdict` — `allow`, `deny`, `error`, а для завершённого close — `ok` |
+| `wasmgate_plugin_budget_denied_total{listener}` | counter | вызовы `on_event`, отклонённые из-за исчерпанного бюджета времени гостя |
 | `wasmgate_plugin_instances_discarded_total` | counter | уничтоженные WASM-инстансы после trap/timeout |
 | `wasmgate_plugin_header_incomplete_total` | counter | headers-запросы, отклонённые до dial (неполные/слишком большие/HTTP-2) |
 | `wasmgate_upstream_dial_failures_total` | counter | неудачные dial до upstream |
@@ -87,6 +91,9 @@ rate(wasmgate_relayed_bytes_total[5m])
 sum(rate(wasmgate_connections_limit_rejected_total[5m]))
 sum(rate(wasmgate_connections_rate_rejected_total[5m]))
 sum(rate(wasmgate_connections_plugin_rejected_total[5m]))
+sum(rate(wasmgate_plugin_budget_denied_total[5m])) by (listener)
+sum(rate(wasmgate_connections_lifetime_closed_total[5m]))
+sum(rate(wasmgate_connections_accept_rejected_total[5m]))
 wasmgate_upstream_healthy == 0
 wasmgate_control_agents{status="Online"}
 increase(wasmgate_control_agent_query_failures_total[5m]) > 0

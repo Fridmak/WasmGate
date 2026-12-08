@@ -7,6 +7,7 @@ import (
 	"wasmgate/internal/config"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/proxy/backend"
+	"wasmgate/internal/proxy/budget"
 	"wasmgate/internal/ratelimit"
 )
 
@@ -28,6 +29,10 @@ type ResolvedListener struct {
 	// PluginV4 is the ABI v4 engine for this listener; nil means disabled.
 	// L4 lifecycle and every L7 data mode use the same Engine type.
 	PluginV4 *abi4.Engine
+	// Budget is the per-listener guest time budget; nil means disabled
+	// (hook_budget_per_second is 0 or the listener has no plugin). The object
+	// lives in the registry and survives reloads.
+	Budget   *budget.Listener
 	Pipeline PluginPipeline
 	// SNIRoutes maps lower-cased SNI host patterns to resolved pools; nil when
 	// SNI routing is not configured on this listener.

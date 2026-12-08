@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 	"wasmgate/internal/config"
+	"wasmgate/internal/config/configtest"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 )
 
@@ -166,7 +167,7 @@ func edgeConfig(backends []string, mutate func(*config.ListenerConfig)) *config.
 
 func validated(tb testing.TB, cfg *config.Config) *config.Config {
 	tb.Helper()
-	if err := cfg.Validate(); err != nil {
+	if err := configtest.Apply(cfg).Validate(); err != nil {
 		tb.Fatalf("validate: %v", err)
 	}
 	return cfg

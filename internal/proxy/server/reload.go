@@ -110,6 +110,9 @@ func (s *Server) Reload(ctx context.Context, cfg *config.Config) (uint64, error)
 		return 0, errors.Join(fmt.Errorf("reload: build snapshot: %w", err), rerr)
 	}
 	s.metrics.Reload(v)
+	// The accept limiter is server state, not snapshot state: update the same
+	// bucket in place so an accepting reload cannot reset its balance.
+	s.applyRuntimeConfig(cfg)
 
 	snap := s.rt.Load()
 	for _, name := range opened {

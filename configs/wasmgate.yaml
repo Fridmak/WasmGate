@@ -18,6 +18,13 @@ admin_addr: "127.0.0.1:9099"
 admin_pprof: false        # pprof is dangerous: enable only for local debugging
 admin_allow_remote: false
 
+# Optional global accept-rate limiter: a token bucket over all listeners.
+# Omitted = disabled. per_second is the sustained rate; burst is the maximum
+# instantaneous admission count.
+# accept_rate:
+#   per_second: 1000
+#   burst: 100
+
 listeners:
   - name: edge
     addr: "127.0.0.1:8080"
@@ -28,6 +35,7 @@ listeners:
                               # splice). When enabled, the deadline is refreshed by activity
                               # in EITHER direction, so a slow one-way download is not cut;
                               # set e.g. 60s in production to reap silent conns.
+    # max_conn_lifetime: 1h   # optional hard connection lifetime (0 = unlimited)
     rate_limit:               # optional per-IP/subnet sliding-window rate limit
       max: 200                # max new connections per IP per window (0 = disabled)
       subnet_max: 1000        # max new connections per subnet per window (0 = disabled)
@@ -45,6 +53,8 @@ listeners:
     #   path: "../plugins/examples/<v4-plugin>/<v4-plugin>.wasm"
     #   max_memory_pages: 17   # default; 17 x 64 KiB = 1.06 MiB ceiling per instance
     #   timeout: 1s            # per-hook timeout; 0 selects the safe 1s default
+    #   hook_budget_per_conn: 250ms   # required > 0: total guest time per connection
+    #   hook_budget_per_second: 0s    # optional listener-wide refill; 0 = off
     #   # L4-only modules omit data_mode. L7 modules use:
     #   # data_mode: once | headers | stream
     #   # max_header_bytes: 16384

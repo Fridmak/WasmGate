@@ -2,9 +2,11 @@ package runtime
 
 import (
 	"sync/atomic"
+	"time"
 
 	"wasmgate/internal/config"
 	"wasmgate/internal/proxy/backend"
+	"wasmgate/internal/proxy/budget"
 	"wasmgate/internal/ratelimit"
 )
 
@@ -76,6 +78,27 @@ func (g *registry) connGuard(name string, rl config.RateLimit) *ratelimit.Guard 
 	return gd
 }
 
+// listenerBudget returns the per-listener guest time budget for a listener
+// name. The budget is a token bucket refilled at perSecond with a capacity of
+// one second of credit. A non-positive perSecond returns nil (disabled). The
+// object is reused across reloads so its bucket balance survives; a changed
+// rate is applied in place. The caller must have validated the configuration.
+func (g *registry) listenerBudget(name string, perSecond time.Duration) *budget.Listener {
+	if perSecond <= 0 {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	l := g.budgets[name]
+	if l == nil {
+		l = budget.NewListener(perSecond, perSecond)
+		g.budgets[name] = l
+		return l
+	}
+	l.Update(perSecond, perSecond)
+	return l
+}
+
 // limiter returns the connection limiter for a listener name, creating it on
 // first use, and (re)sets its limit. The limit may change freely on reload: a
 // lower limit simply starts refusing new connections while the active count
@@ -144,6 +167,11 @@ func (g *registry) prune(cfg *config.Config) {
 	for name := range g.guards {
 		if !liveListeners[name] {
 			delete(g.guards, name)
+		}
+	}
+	for name := range g.budgets {
+		if !liveListeners[name] {
+			delete(g.budgets, name)
 		}
 	}
 	var retired []cachedPlugin

@@ -77,16 +77,21 @@ const (
 
 // ListenerConfig describes a single front-facing TCP listener.
 type ListenerConfig struct {
-	Name         string            `yaml:"name"`          // unique name (used for logs and lookup)
-	Addr         string            `yaml:"addr"`          // listen address, e.g. "127.0.0.1:8080"
-	UpstreamPool string            `yaml:"upstream_pool"` // name of the target pool in Config.Pools
-	MaxConns     int               `yaml:"max_conns"`     // max concurrent connections; 0 = unlimited
-	DialTimeout  time.Duration     `yaml:"dial_timeout"`  // upstream dial timeout (default 5s)
-	IdleTimeout  time.Duration     `yaml:"idle_timeout"`  // connection idle timeout; 0 disables (default 0)
-	RateLimit    RateLimit         `yaml:"rate_limit"`    // per-IP connection rate; max 0 disables
-	Plugin       PluginConfig      `yaml:"plugin"`        // optional WASM plugin sandbox for this listener
-	SNIRoutes    map[string]string `yaml:"sni_routes"`    // optional TLS SNI host (exact or "*.domain") -> pool name
-	TLS          TLSConfig         `yaml:"tls"`           // optional TLS termination for this listener
+	Name         string        `yaml:"name"`          // unique name (used for logs and lookup)
+	Addr         string        `yaml:"addr"`          // listen address, e.g. "127.0.0.1:8080"
+	UpstreamPool string        `yaml:"upstream_pool"` // name of the target pool in Config.Pools
+	MaxConns     int           `yaml:"max_conns"`     // max concurrent connections; 0 = unlimited
+	DialTimeout  time.Duration `yaml:"dial_timeout"`  // upstream dial timeout (default 5s)
+	IdleTimeout  time.Duration `yaml:"idle_timeout"`  // connection idle timeout; 0 disables (default 0)
+	// MaxConnLifetime closes an established connection after this duration.
+	// The timer starts after on_accept allows the connection; 0 = unlimited
+	// (default). Closing uses the same context path as shutdown, so the
+	// relay's splice fast path is not changed.
+	MaxConnLifetime time.Duration     `yaml:"max_conn_lifetime"`
+	RateLimit       RateLimit         `yaml:"rate_limit"` // per-IP connection rate; max 0 disables
+	Plugin          PluginConfig      `yaml:"plugin"`     // optional WASM plugin sandbox for this listener
+	SNIRoutes       map[string]string `yaml:"sni_routes"` // optional TLS SNI host (exact or "*.domain") -> pool name
+	TLS             TLSConfig         `yaml:"tls"`        // optional TLS termination for this listener
 }
 
 // TLSConfig configures optional TLS termination on a listener. When CertFile
@@ -118,7 +123,14 @@ type PluginConfig struct {
 	MaxHeaderBytes int           `yaml:"max_header_bytes"` // max bytes per HTTP head (default 16 KiB, max 16389)
 	InspectTimeout time.Duration `yaml:"inspect_timeout"`  // headers mode: total deadline for one header block (default 3s)
 	RoutePools     []string      `yaml:"route_pools"`      // optional pools selectable by on_event return value (2 -> index 0, 3 -> index 1, ...)
-	Wasm           []byte        `yaml:"-"`                // inline .wasm bytes for programmatic/test use
+	// HookBudgetPerConn bounds the total guest execution time of all hook
+	// calls on one connection. It is required and must be positive for every
+	// listener with a plugin; there is no default.
+	HookBudgetPerConn time.Duration `yaml:"hook_budget_per_conn"`
+	// HookBudgetPerSecond bounds guest execution time for the listener as a
+	// token bucket refilled at this rate. 0 disables the listener budget.
+	HookBudgetPerSecond time.Duration `yaml:"hook_budget_per_second"`
+	Wasm                []byte        `yaml:"-"` // inline .wasm bytes for programmatic/test use
 }
 
 // Enabled reports whether a WASM plugin is configured.
@@ -180,6 +192,9 @@ func (l *ListenerConfig) Validate() error {
 	} else if l.IdleTimeout < 0 {
 		return errors.New("idle_timeout cannot be negative")
 	}
+	if l.MaxConnLifetime < 0 {
+		return errors.New("max_conn_lifetime cannot be negative")
+	}
 	if l.MaxConns < 0 {
 		return errors.New("max_conns cannot be negative")
 	}
@@ -230,6 +245,15 @@ func (l *ListenerConfig) Validate() error {
 	}
 	if l.Plugin.Timeout < 0 {
 		return errors.New("plugin.timeout cannot be negative")
+	}
+	if l.Plugin.HookBudgetPerConn < 0 {
+		return errors.New("plugin.hook_budget_per_conn cannot be negative")
+	}
+	if l.Plugin.HookBudgetPerSecond < 0 {
+		return errors.New("plugin.hook_budget_per_second cannot be negative")
+	}
+	if l.Plugin.Enabled() && l.Plugin.HookBudgetPerConn <= 0 {
+		return errors.New("plugin.hook_budget_per_conn is required and must be greater than zero for every listener with a plugin")
 	}
 	if l.Plugin.MaxMemoryPages > 65536 {
 		return errors.New("plugin.max_memory_pages cannot exceed 65536")

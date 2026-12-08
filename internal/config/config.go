@@ -32,9 +32,12 @@ type Config struct {
 	AdminPprof bool `yaml:"admin_pprof"`
 	// AdminAllowRemote permits binding admin to a non-loopback address. A token
 	// is then required by the CLI before serving.
-	AdminAllowRemote bool                  `yaml:"admin_allow_remote"`
-	Listeners        []ListenerConfig      `yaml:"listeners"` // front-facing TCP listeners
-	Pools            map[string]PoolConfig `yaml:"pools"`     // backend groups, keyed by pool name
+	AdminAllowRemote bool `yaml:"admin_allow_remote"`
+	// AcceptRate caps the rate at which the process accepts new connections
+	// across all listeners. An omitted block leaves the limiter disabled.
+	AcceptRate AcceptRate            `yaml:"accept_rate"`
+	Listeners  []ListenerConfig      `yaml:"listeners"` // front-facing TCP listeners
+	Pools      map[string]PoolConfig `yaml:"pools"`     // backend groups, keyed by pool name
 
 	// Dir is the absolute directory of the file the configuration was loaded
 	// from (yaml:"-" keeps it out of the document). Relative plugin and TLS
@@ -118,10 +121,49 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: admin_addr %q is not loopback; set admin_allow_remote: true and configure admin_token_file", c.AdminAddr)
 		}
 	}
+	if err := c.AcceptRate.Validate(); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 	if err := c.validateListeners(); err != nil {
 		return err
 	}
 	return c.validatePools()
+}
+
+// AcceptRate is the global new-connection admission limit. The limiter is a
+// token bucket: PerSecond is the sustained admission rate and Burst is the
+// number of admissions allowed back to back after an idle interval.
+type AcceptRate struct {
+	PerSecond int `yaml:"per_second"` // sustained admissions per second
+	Burst     int `yaml:"burst"`      // maximum instantaneous admissions
+}
+
+// Enabled reports whether the accept limiter is configured. A zero PerSecond
+// and a zero Burst both mean "disabled".
+func (a AcceptRate) Enabled() bool {
+	return a.PerSecond > 0 || a.Burst > 0
+}
+
+// Validate rejects a partially specified or negative accept-rate block. When
+// the block is enabled, both PerSecond and Burst must be positive; there is no
+// implicit burst and no default rate.
+func (a AcceptRate) Validate() error {
+	if a.PerSecond < 0 {
+		return errors.New("accept_rate.per_second cannot be negative")
+	}
+	if a.Burst < 0 {
+		return errors.New("accept_rate.burst cannot be negative")
+	}
+	if !a.Enabled() {
+		return nil
+	}
+	if a.PerSecond == 0 {
+		return errors.New("accept_rate.per_second must be greater than zero when accept_rate is set")
+	}
+	if a.Burst == 0 {
+		return errors.New("accept_rate.burst must be greater than zero when accept_rate is set")
+	}
+	return nil
 }
 
 // validateListeners validates every listener, then enforces the rules that span

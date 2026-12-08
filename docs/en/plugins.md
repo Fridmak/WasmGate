@@ -25,6 +25,42 @@ capability bits, and wire layout, see the [ABI v4 contract](plugin-abi-v4.md).
 - TLS termination provides plaintext. TLS passthrough provides encrypted
   records; do not use `headers` with passthrough SNI routing.
 
+## Execution budgets and connection lifetime
+
+Every listener with a plugin must set `hook_budget_per_conn` to a positive
+duration. The key is required in every mode, including L4 lifecycle listeners;
+there is no default and no warning, and a configuration without it is rejected
+at load. The budget charges the measured guest call span of every hook. It does
+not charge time spent waiting for an instance slot, TLS, inspection reads, or
+relay I/O.
+
+```yaml
+plugin:
+  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  data_mode: headers
+  timeout: 1s
+  hook_budget_per_conn: 250ms    # required, > 0
+  hook_budget_per_second: 2s     # optional listener-wide refill; 0 = off
+```
+
+- When the per-connection budget is exhausted, further `on_event` calls on that
+  connection are refused and the connection is closed. `on_accept` and
+  `on_close` are never gated; their time is still charged, and `on_close` runs
+  exactly once per accepted connection. At most one in-flight call per
+  concurrent caller can cross the limit.
+- `hook_budget_per_second` adds a listener-wide token bucket measured in guest
+  time. It gates `on_event` only: an empty bucket never rejects `on_accept`.
+  The bucket starts full with one second of credit. `0` disables it.
+- `max_conn_lifetime` on the listener is separate from the guest budget. It is
+  an optional wall-clock limit measured from the accepted `on_accept` verdict.
+  The deadline cancels the relay context, which closes both sockets through the
+  same path as shutdown. `0` disables it. SSE and other long-lived streams need
+  a lifetime longer than the expected stream, or no lifetime at all.
+- Budget and lifetime cuts are silent on the wire; they are visible in
+  `wasmgate_plugin_budget_denied_total`, `wasmgate_plugin_verdicts_total`,
+  `wasmgate_connections_lifetime_closed_total`, and the existing rejection
+  counters (see [metrics](metrics.md)).
+
 ## HTTP body policy
 
 ```yaml
@@ -35,6 +71,7 @@ plugin:
   inspect_timeout: 3s
   body_policy: both          # request, response, or both
   mutation_policy: replace  # default none; replace requires CapMutation
+  hook_budget_per_conn: 250ms
 ```
 
 **Any `body_policy` limits the connection to one HTTP/1 exchange.** Both

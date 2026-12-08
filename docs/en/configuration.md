@@ -22,11 +22,25 @@ Showcase with every plugin: [`configs/showcase.yaml`](../../configs/showcase.yam
 | `admin_token_file` | string | empty | File with a bearer token required by the admin endpoint (or `WASMGATE_ADMIN_TOKEN`) |
 | `admin_pprof` | bool | `false` | Enable `/debug/pprof/` (local debugging only) |
 | `admin_allow_remote` | bool | `false` | Allow a non-loopback `admin_addr` |
+| `accept_rate` | object | off | Global new-connection admission limit, see below |
 | `listeners` | list | — | Front-facing TCP listeners, see below |
 | `pools` | map | — | Backend groups keyed by name |
 
 Unknown keys are rejected (`KnownFields(true)`), duplicate listener names,
 duplicate addresses and references to missing pools fail validation.
+
+### `accept_rate`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `per_second` | — | Sustained admissions per second across all listeners |
+| `burst` | — | Maximum instantaneous admissions after an idle interval |
+
+The block is optional and disabled when omitted. When present, both keys are
+required and must be positive. A socket refused by this limiter is closed
+before a handler goroutine is created; it is counted by
+`wasmgate_connections_accept_rejected_total`. The limiter is updated in place
+on reload, so a reload does not reset its balance.
 
 ## Listeners
 
@@ -38,6 +52,7 @@ duplicate addresses and references to missing pools fail validation.
 | `max_conns` | int | `0` (unlimited) | Concurrent connection cap; excess is rejected and counted |
 | `dial_timeout` | duration | `5s` | Upstream dial timeout |
 | `idle_timeout` | duration | `0` (off) | Idle deadline refreshed by activity in either direction; `0` keeps `splice(2)` |
+| `max_conn_lifetime` | duration | `0` (off) | Hard connection lifetime measured from the accepted `on_accept` verdict; the deadline closes both sides through the relay context |
 | `rate_limit` | object | off | Per-IP/subnet sliding window, see below |
 | `plugin` | object | off | WASM plugin for this listener |
 | `sni_routes` | map | empty | `host` or `*.domain` → pool, for TLS passthrough |
@@ -72,6 +87,14 @@ duplicate addresses and references to missing pools fail validation.
 | `body_policy` | empty | `request`, `response` or `both`; limits `headers` mode to one framed HTTP/1 exchange ([rules](plugins.md#http-body-policy)) |
 | `max_body_bytes` | `1048576` | Largest declared `Content-Length` accepted in either direction when `body_policy` is set; larger messages are rejected before the body is read |
 | `mutation_policy` | `none` | `replace` allows same-length body replacement; requires `body_policy` and a guest with `CapMutation` |
+| `hook_budget_per_conn` | — (required) | Total guest execution time allowed on one connection; must be greater than zero for every listener with a plugin |
+| `hook_budget_per_second` | `0` (off) | Listener-wide guest time refill rate in guest time per second; the bucket capacity is one second of credit |
+
+`hook_budget_per_conn` is the one required plugin key. A plugin listener
+without a positive value fails validation, whatever its `data_mode`; there is
+no default and no warning. The budget charges the measured guest call span of
+every hook, not the time spent waiting for an instance or doing host I/O. See
+[plugins](plugins.md#execution-budgets-and-connection-lifetime).
 
 For every `data_mode` the module must export the ABI v4 surface
 (`on_event`, `wg_abi`, `wg_caps`, `wg_buf_ptr`, `wg_buf_len`). L4-only modules

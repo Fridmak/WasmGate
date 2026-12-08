@@ -13,6 +13,7 @@ import (
 	"wasmgate/internal/config"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/proxy/backend"
+	"wasmgate/internal/proxy/budget"
 	"wasmgate/internal/ratelimit"
 )
 
@@ -37,6 +38,7 @@ type registry struct {
 	limiters   map[string]*ConnLimiter
 	rateLimits map[string]*ratelimit.Limiter
 	guards     map[string]*ratelimit.Guard
+	budgets    map[string]*budget.Listener
 	plugins    map[string]cachedPlugin
 	upstreams  map[string]*backend.Upstream
 }
@@ -119,6 +121,7 @@ func newRegistry() *registry {
 		limiters:   make(map[string]*ConnLimiter),
 		rateLimits: make(map[string]*ratelimit.Limiter),
 		guards:     make(map[string]*ratelimit.Guard),
+		budgets:    make(map[string]*budget.Listener),
 		plugins:    make(map[string]cachedPlugin),
 		upstreams:  make(map[string]*backend.Upstream),
 	}
@@ -198,6 +201,11 @@ func (g *registry) commitPlugins(prepared map[string]cachedPlugin) {
 	}
 }
 
+// samePluginConfig reports whether two plugin configurations can share one
+// compiled engine. It compares every PluginConfig key, including keys that
+// affect only the listener wrapper (the hook budgets): a cached engine records
+// the configuration it was built from, so a changed key must force a new cache
+// entry even when the engine's own Options are unchanged.
 func samePluginConfig(a, b config.PluginConfig) bool {
 	return a.Path == b.Path &&
 		a.MaxMemoryPages == b.MaxMemoryPages &&
@@ -205,9 +213,12 @@ func samePluginConfig(a, b config.PluginConfig) bool {
 		a.Timeout == b.Timeout &&
 		a.DataMode == b.DataMode &&
 		a.BodyPolicy == b.BodyPolicy &&
+		a.MaxBodyBytes == b.MaxBodyBytes &&
 		a.MutationPolicy == b.MutationPolicy &&
 		a.MaxHeaderBytes == b.MaxHeaderBytes &&
 		a.InspectTimeout == b.InspectTimeout &&
+		a.HookBudgetPerConn == b.HookBudgetPerConn &&
+		a.HookBudgetPerSecond == b.HookBudgetPerSecond &&
 		slices.Equal(a.RoutePools, b.RoutePools) &&
 		bytes.Equal(a.Wasm, b.Wasm)
 }
