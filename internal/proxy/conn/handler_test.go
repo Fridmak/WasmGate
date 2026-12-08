@@ -321,6 +321,7 @@ func TestHandlerRejectsPluginVerdictsBeforeDial(t *testing.T) {
 		{name: "once", mode: config.DataModeOnce, payload: []byte("x")},
 		{name: "stream", mode: config.DataModeStream, payload: []byte("x")},
 		{name: "headers", mode: config.DataModeHeaders, payload: []byte("GET / HTTP/1.1\r\nHost: test\r\n\r\n")},
+		{name: "http", mode: config.DataModeHTTP, payload: []byte("GET / HTTP/1.1\r\nHost: test\r\n\r\n")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(func(lc *config.ListenerConfig) {

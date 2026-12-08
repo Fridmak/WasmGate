@@ -499,6 +499,40 @@ func TestSessionHeadResponseFraming(t *testing.T) {
 	}
 }
 
+func TestSessionBodyDeniedForwardsNoBody(t *testing.T) {
+	head := "POST /deny HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n"
+	req := head + "hello"
+	eng := &fakeEngine{plan: abi4.InspectRequestHeaders | abi4.InspectRequestBody}
+	eng.handle = func(c fakeCall) (abi4.EventResult, error) {
+		if c.phase == abi4.PhaseRequestBody {
+			return abi4.EventResult{Verdict: abi4.VerdictDeny}, nil
+		}
+		return allowResult(), nil
+	}
+	h := newHarness(t, eng, Options{HeadPolicy: HeadEach, Body: BodyRequest}, []byte(head), []byte(req), nil)
+	h.closeWrite(t)
+	got := make(chan []byte, 1)
+	go func() {
+		raw, _ := io.ReadAll(h.backend)
+		got <- raw
+	}()
+	clientBytes, err := io.ReadAll(h.client)
+	if err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if len(clientBytes) != 0 {
+		t.Fatalf("client received %q, want nothing", clientBytes)
+	}
+	// The head was allowed and forwarded; the denied body unit must leave no
+	// bytes at the backend (I2b.2).
+	if backend := <-got; string(backend) != head {
+		t.Fatalf("backend received %q, want only the allowed head", backend)
+	}
+	if out := h.wait(t); !errors.Is(out.err, errDenied) {
+		t.Fatalf("session error = %v, want deny", out.err)
+	}
+}
+
 func TestSessionHeadFirstStopsAfterOneExchange(t *testing.T) {
 	req1 := "GET /one HTTP/1.1\r\nHost: example.test\r\n\r\n"
 	req2 := "GET /two HTTP/1.1\r\nHost: example.test\r\n\r\n"
