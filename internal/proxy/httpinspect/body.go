@@ -28,11 +28,20 @@ const (
 	httpStateWithMutation = abi4.DefaultOutCap - httpMutationChunk - 64
 )
 
+// Engine is the subset of the ABI v4 engine used by one HTTP exchange. It is an
+// interface so the connection handler can pass a budget-decorated engine and
+// the exchange never needs to know about budgets.
+type Engine interface {
+	Plan() abi4.Plan
+	Caps() abi4.Caps
+	OnEventResult(ctx context.Context, connID uint64, phase abi4.Phase, flags abi4.Flags, ev abi4.Event) (abi4.EventResult, error)
+}
+
 // Exchange is a single HTTP/1 exchange. Both directions enforce framing
 // regardless of which phases the plugin observes. After prefix replay each
 // body flow is owned by exactly one relay goroutine.
 type Exchange struct {
-	engine         *abi4.Engine
+	engine         Engine
 	connID         uint64
 	headRequest    bool
 	request        bodyFlow
@@ -44,7 +53,7 @@ type Exchange struct {
 }
 
 type bodyFlow struct {
-	engine  *abi4.Engine // nil means enforce framing without a plugin event
+	engine  Engine // nil means enforce framing without a plugin event
 	connID  uint64
 	phase   abi4.Phase
 	left    int64
@@ -54,7 +63,7 @@ type bodyFlow struct {
 	metrics *observe.Metrics
 }
 
-func newBodyFlow(engine *abi4.Engine, connID uint64, phase abi4.Phase, replace bool, metrics *observe.Metrics) bodyFlow {
+func newBodyFlow(engine Engine, connID uint64, phase abi4.Phase, replace bool, metrics *observe.Metrics) bodyFlow {
 	b := bodyFlow{connID: connID, phase: phase, replace: replace, metrics: metrics}
 	if engine.Plan().Has(phase) {
 		b.engine = engine
@@ -70,7 +79,7 @@ func newBodyFlow(engine *abi4.Engine, connID uint64, phase abi4.Phase, replace b
 	return b
 }
 
-func NewExchange(engine *abi4.Engine, connID uint64, pc config.PluginConfig, replace bool, metrics *observe.Metrics) *Exchange {
+func NewExchange(engine Engine, connID uint64, pc config.PluginConfig, replace bool, metrics *observe.Metrics) *Exchange {
 	maxBody := pc.MaxBodyBytes
 	if maxBody == 0 {
 		maxBody = config.DefaultMaxBodyBytes

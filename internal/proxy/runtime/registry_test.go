@@ -275,6 +275,55 @@ func BenchmarkConnLimiterParallel(b *testing.B) {
 	}
 }
 
+// TestSamePluginConfigComparesEveryKey asserts that a change to any plugin key
+// forces a new cache entry. The table is deliberately exhaustive: a new field
+// that is not compared here would make the cached configuration stale.
+func TestSamePluginConfigComparesEveryKey(t *testing.T) {
+	base := config.PluginConfig{
+		Path:                "plugin.wasm",
+		MaxMemoryPages:      17,
+		MaxInstances:        64,
+		Timeout:             time.Second,
+		DataMode:            config.DataModeOnce,
+		BodyPolicy:          "",
+		MaxBodyBytes:        1 << 20,
+		MutationPolicy:      config.MutationPolicyNone,
+		MaxHeaderBytes:      16384,
+		InspectTimeout:      3 * time.Second,
+		RoutePools:          []string{"a"},
+		HookBudgetPerConn:   time.Second,
+		HookBudgetPerSecond: 10 * time.Second,
+		Wasm:                []byte{1, 2, 3},
+	}
+	if !samePluginConfig(base, base) {
+		t.Fatal("identical configurations were reported as different")
+	}
+
+	mutations := map[string]func(*config.PluginConfig){
+		"path":                   func(p *config.PluginConfig) { p.Path = "other.wasm" },
+		"max_memory_pages":       func(p *config.PluginConfig) { p.MaxMemoryPages++ },
+		"max_instances":          func(p *config.PluginConfig) { p.MaxInstances++ },
+		"timeout":                func(p *config.PluginConfig) { p.Timeout++ },
+		"data_mode":              func(p *config.PluginConfig) { p.DataMode = config.DataModeStream },
+		"body_policy":            func(p *config.PluginConfig) { p.BodyPolicy = config.BodyPolicyRequest },
+		"max_body_bytes":         func(p *config.PluginConfig) { p.MaxBodyBytes++ },
+		"mutation_policy":        func(p *config.PluginConfig) { p.MutationPolicy = config.MutationPolicyReplace },
+		"max_header_bytes":       func(p *config.PluginConfig) { p.MaxHeaderBytes++ },
+		"inspect_timeout":        func(p *config.PluginConfig) { p.InspectTimeout++ },
+		"route_pools":            func(p *config.PluginConfig) { p.RoutePools = []string{"b"} },
+		"hook_budget_per_conn":   func(p *config.PluginConfig) { p.HookBudgetPerConn++ },
+		"hook_budget_per_second": func(p *config.PluginConfig) { p.HookBudgetPerSecond++ },
+		"wasm":                   func(p *config.PluginConfig) { p.Wasm = []byte{4, 5, 6} },
+	}
+	for name, mutate := range mutations {
+		other := base
+		mutate(&other)
+		if samePluginConfig(base, other) {
+			t.Errorf("changing %s did not flip samePluginConfig", name)
+		}
+	}
+}
+
 // A replace policy is only valid when the guest actually declares CapMutation.
 // This guards the config-to-engine capability hand-off.
 func TestMutationPolicyRequiresGuestCapability(t *testing.T) {

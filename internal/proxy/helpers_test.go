@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"wasmgate/internal/config"
+	"wasmgate/internal/config/configtest"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	pruntime "wasmgate/internal/proxy/runtime"
 )
@@ -147,17 +148,17 @@ func edgeConfig(backends []string, mutate func(*config.ListenerConfig)) *config.
 	if mutate != nil {
 		mutate(&lc)
 	}
-	return &config.Config{
+	return configtest.Apply(&config.Config{
 		Version:   1,
 		Listeners: []config.ListenerConfig{lc},
 		Pools:     map[string]config.PoolConfig{"web": {Servers: backends}},
-	}
+	})
 }
 
 // validated returns cfg after checking it, failing tb if the config is invalid.
 func validated(tb testing.TB, cfg *config.Config) *config.Config {
 	tb.Helper()
-	if err := cfg.Validate(); err != nil {
+	if err := configtest.Apply(cfg).Validate(); err != nil {
 		tb.Fatalf("validate: %v", err)
 	}
 	return cfg

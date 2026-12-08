@@ -3,6 +3,7 @@ package conn
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 
 	"wasmgate/internal/observe"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/budget"
 	"wasmgate/internal/proxy/httpinspect"
 	"wasmgate/internal/proxy/relay"
 	pruntime "wasmgate/internal/proxy/runtime"
@@ -121,23 +123,32 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	}
 
 	var connID uint64
+	var plugin *budget.Engine
 	if rl.PluginV4 != nil {
 		connID = p.nextID.Add(1)
+		plugin = &budget.Engine{
+			Engine:   rl.PluginV4,
+			Budget:   budget.NewConnBudget(rl.Cfg.Plugin.HookBudgetPerConn),
+			Listen:   rl.Budget,
+			Metrics:  p.metrics,
+			Listener: listenerName,
+		}
 	}
 	var pluginAccepted bool
 	var closeRx, closeTx int64
 	defer func() {
-		if !pluginAccepted || rl.PluginV4 == nil {
+		if !pluginAccepted || plugin == nil {
 			return
 		}
 		// Pair on_close with an accepted connection even if TLS, inspection, or
-		// the upstream dial fails before the relay starts.
-		if err := rl.PluginV4.OnCloseConn(context.Background(), connID, peerIP, closeRx, closeTx); err != nil {
+		// the upstream dial fails before the relay starts. The decorator never
+		// gates lifecycle hooks, so this runs even when the budget is spent.
+		if _, err := plugin.OnCloseConn(context.Background(), connID, peerIP, closeRx, closeTx); err != nil {
 			p.metrics.PluginDiscard()
 		}
 	}()
-	if rl.PluginV4 != nil {
-		verdict, err := rl.PluginV4.OnAccept(ctx, peerIP, peerPort)
+	if plugin != nil {
+		verdict, _, err := plugin.OnAccept(ctx, peerIP, peerPort)
 		if err != nil {
 			p.metrics.PluginDiscard()
 		}
@@ -155,13 +166,30 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		pluginAccepted = true
 	}
 
+	// Bound the rest of the connection when max_conn_lifetime is set. The
+	// deadline cancels the same context path as shutdown, so relay.Join closes
+	// both sockets. on_accept above and the on_close defer are deliberately
+	// outside this deadline.
+	connCtx := ctx
+	if lifetime := rl.Cfg.MaxConnLifetime; lifetime > 0 {
+		var cancel context.CancelFunc
+		connCtx, cancel = context.WithTimeout(ctx, lifetime)
+		defer cancel()
+		stop := context.AfterFunc(connCtx, func() {
+			if errors.Is(connCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				p.metrics.LifetimeClose()
+			}
+		})
+		defer stop()
+	}
+
 	if rl.TLSConfig != nil {
 		tlsConn := tls.Server(client, rl.TLSConfig)
 		hsTimeout := rl.Cfg.TLS.HandshakeTimeout
 		if hsTimeout <= 0 {
 			hsTimeout = 10 * time.Second
 		}
-		hsCtx, cancel := context.WithTimeout(ctx, hsTimeout)
+		hsCtx, cancel := context.WithTimeout(connCtx, hsTimeout)
 		err := tlsConn.HandshakeContext(hsCtx)
 		cancel()
 		if err != nil {
@@ -189,7 +217,7 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	// not participate in the opaque relay or the header-only splice path.
 	var streamHook relay.Inspector
 	var exchange *httpinspect.Exchange
-	if rl.PluginV4 != nil {
+	if plugin != nil {
 		switch rl.Pipeline.Mode {
 		case pruntime.PluginHeaders:
 			_, wrapped, err := tlspeek.PeekChunk(client, rl.Cfg.DialTimeout)
@@ -216,10 +244,10 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			}
 			var verdict abi4.Verdict
 			if rl.Pipeline.Body {
-				exchange = httpinspect.NewExchange(rl.PluginV4, connID, rl.Cfg.Plugin, rl.Pipeline.ReplaceBody, p.metrics)
-				verdict, err = exchange.PrepareRequest(ctx, headers, prefix[len(headers):])
+				exchange = httpinspect.NewExchange(plugin, connID, rl.Cfg.Plugin, rl.Pipeline.ReplaceBody, p.metrics)
+				verdict, err = exchange.PrepareRequest(connCtx, headers, prefix[len(headers):])
 			} else {
-				verdict, err = rl.PluginV4.OnRequestHeaders(ctx, connID, headers)
+				verdict, err = plugin.OnRequestHeaders(connCtx, connID, headers)
 				if err != nil {
 					p.metrics.PluginDiscard()
 				}
@@ -249,7 +277,7 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 				return
 			}
 			client = wrapped
-			verdict, err := rl.PluginV4.OnOpaqueFirst(ctx, connID, chunk)
+			verdict, err := plugin.OnOpaqueFirst(connCtx, connID, chunk)
 			if err != nil {
 				p.metrics.PluginDiscard()
 			}
@@ -273,9 +301,8 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			}
 
 		case pruntime.PluginStream:
-			eng := rl.PluginV4
 			streamHook = func(ctx context.Context, connID uint64, dir int32, chunk []byte) (int32, error) {
-				verdict, err := eng.OnOpaqueChunk(ctx, connID, dir, 0, chunk)
+				verdict, err := plugin.OnOpaqueChunk(ctx, connID, dir, 0, chunk)
 				return int32(verdict), err
 			}
 
@@ -288,7 +315,7 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		}
 	}
 
-	up, server, ok := p.dialWithRetry(ctx, listenerName, targetPool, rl.Cfg.DialTimeout)
+	up, server, ok := p.dialWithRetry(connCtx, listenerName, targetPool, rl.Cfg.DialTimeout)
 	if !ok {
 		return
 	}
@@ -302,7 +329,7 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	var prefix int64
 	if pc, ok := client.(*tlspeek.Conn); ok {
 		if streamHook != nil && len(pc.Bytes()) > 0 {
-			verdict, err := streamHook(ctx, connID, 0, pc.Bytes())
+			verdict, err := streamHook(connCtx, connID, 0, pc.Bytes())
 			if err != nil {
 				p.metrics.PluginDiscard()
 			}
@@ -329,9 +356,9 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 
 	var rx, tx int64
 	if exchange != nil {
-		rx, tx = exchange.Join(ctx, client, server, rl.Cfg.IdleTimeout)
+		rx, tx = exchange.Join(connCtx, client, server, rl.Cfg.IdleTimeout)
 	} else {
-		rx, tx = relay.Join(ctx, client, server, rl.Cfg.IdleTimeout, streamHook, p.metrics, connID)
+		rx, tx = relay.Join(connCtx, client, server, rl.Cfg.IdleTimeout, streamHook, p.metrics, connID)
 	}
 	tx += prefix
 	closeRx, closeTx = rx, tx

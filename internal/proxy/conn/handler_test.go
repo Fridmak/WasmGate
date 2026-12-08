@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"wasmgate/internal/config"
+	"wasmgate/internal/config/configtest"
+	"wasmgate/internal/observe"
 	"wasmgate/internal/proxy/backend"
 	pruntime "wasmgate/internal/proxy/runtime"
 )
@@ -49,7 +51,7 @@ func testConfig(mutate func(*config.ListenerConfig)) *config.Config {
 	if mutate != nil {
 		mutate(&lc)
 	}
-	return &config.Config{Version: 1, Listeners: []config.ListenerConfig{lc}, Pools: map[string]config.PoolConfig{"web": {Servers: []string{"127.0.0.1:1"}}}}
+	return configtest.Apply(&config.Config{Version: 1, Listeners: []config.ListenerConfig{lc}, Pools: map[string]config.PoolConfig{"web": {Servers: []string{"127.0.0.1:1"}}}})
 }
 
 func handleAndObserveClose(t *testing.T, h *Handler, listener string) {
@@ -250,6 +252,65 @@ func TestHandlerOnCloseRunsAfterDialFailure(t *testing.T) {
 	})
 	rt := pruntime.New(cfg)
 	handleAndObserveClose(t, New(slog.Default(), rt, nil), "edge")
+}
+
+// TestHandlerOnCloseExactlyOnce covers the I1.7 pairing rule at the handler
+// level: every accepted connection reaches on_close once, and an exhausted
+// per-connection budget does not suppress it.
+func TestHandlerOnCloseExactlyOnce(t *testing.T) {
+	m := observe.NewMetrics()
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.Plugin = config.PluginConfig{Wasm: connV4Lifecycle(0), Timeout: time.Second, HookBudgetPerConn: time.Nanosecond}
+	})
+	handleAndObserveClose(t, New(slog.Default(), pruntime.New(cfg), m), "edge")
+	s := m.Snapshot()
+	if s.PluginAcceptAllow != 1 {
+		t.Fatalf("on_accept calls = %d, want 1", s.PluginAcceptAllow)
+	}
+	if s.PluginCloseOK != 1 {
+		t.Fatalf("on_close calls = %d, want exactly 1", s.PluginCloseOK)
+	}
+}
+
+// TestHandlerMaxConnLifetimeClosesRelay covers I1.4/A9: the lifetime deadline
+// cancels the relay context, which closes both sockets through the same path
+// as shutdown. Completion is observed on a channel; no sleep decides the test.
+func TestHandlerMaxConnLifetimeClosesRelay(t *testing.T) {
+	backend := startConnEcho(t)
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.MaxConnLifetime = 50 * time.Millisecond
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backend}}
+	m := observe.NewMetrics()
+	h := New(slog.Default(), pruntime.New(cfg), m)
+
+	handlerSide, clientSide := net.Pipe()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		h.Handle(context.Background(), "edge", peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.50"), Port: 5050}})
+		close(done)
+	}()
+	if _, err := clientSide.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 1)
+	if _, err := io.ReadFull(clientSide, got); err != nil {
+		t.Fatalf("relay did not start: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not close at max_conn_lifetime")
+	}
+	elapsed := time.Since(start)
+	if elapsed < 50*time.Millisecond {
+		t.Fatalf("connection closed after %s, before the lifetime", elapsed)
+	}
+	if got := m.Snapshot().ConnectionsLifetimeClosed; got != 1 {
+		t.Fatalf("lifetime close counter = %d, want 1", got)
+	}
+	_ = clientSide.Close()
 }
 
 func TestHandlerRejectsPluginVerdictsBeforeDial(t *testing.T) {
