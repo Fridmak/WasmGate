@@ -149,6 +149,39 @@ func TestEngineGatesOnEvent(t *testing.T) {
 	}
 }
 
+// TestEngineOvershootAtMostOneCall covers A7 from the other side: the call
+// that crosses the limit is allowed to finish (overshoot one call), and the
+// next call is refused without reaching the guest.
+func TestEngineOvershootAtMostOneCall(t *testing.T) {
+	eng := loadStreamGuard(t)
+	defer eng.Release()
+
+	metrics := observe.NewMetrics()
+	b := NewConnBudget(2 * time.Millisecond)
+	b.Charge(time.Millisecond)
+	e := &Engine{Engine: eng, Budget: b, Metrics: metrics, Listener: "edge"}
+	ctx := context.Background()
+	event := abi4.Event{Block: []byte("hello")}
+	flags := abi4.FlagFirst | abi4.FlagClientToServer
+
+	if verdict, err := e.OnEvent(ctx, 1, abi4.PhaseOpaqueStream, flags, event); err != nil || verdict != abi4.VerdictAllow {
+		t.Fatalf("call below the limit = (%v, %v), want allow", verdict, err)
+	}
+	b.Charge(time.Millisecond) // the call that crosses the limit
+	if !b.Exhausted() {
+		t.Fatal("budget not exhausted after crossing the limit")
+	}
+	if verdict, err := e.OnEvent(ctx, 1, abi4.PhaseOpaqueStream, flags, event); err != nil || verdict != abi4.VerdictDeny {
+		t.Fatalf("call after the limit = (%v, %v), want deny", verdict, err)
+	}
+	if got := metrics.Snapshot().PluginEventAllow; got != 1 {
+		t.Fatalf("guest allow count = %d, want 1 (the overshoot call only)", got)
+	}
+	if got := metrics.Snapshot().BudgetDenied["edge"]; got != 1 {
+		t.Fatalf("budget denied = %d, want 1", got)
+	}
+}
+
 // TestEngineNeverGatesLifecycle proves I1.7: on_accept and on_close still run
 // when the connection budget is already exhausted, and on_close is charged but
 // not refused.

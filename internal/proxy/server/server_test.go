@@ -67,9 +67,11 @@ func TestAcceptLimiterRejectsBeforeGoroutineAndUpdatesOnReload(t *testing.T) {
 		t.Fatal("connection beyond the accept burst was not refused")
 	}
 	_ = rejected.Close()
-	waitMetric(t, 2*time.Second, func() bool {
-		return m.Snapshot().ConnectionsAcceptRejected == 1 && m.Snapshot().ConnectionsAccepted == 1
-	})
+	// RejectAccept runs before the socket is closed, so the client-side error
+	// above already orders the counter update before this read.
+	if got := m.Snapshot(); got.ConnectionsAcceptRejected != 1 || got.ConnectionsAccepted != 1 {
+		t.Fatalf("after reject: accepted=%d reject_accept=%d", got.ConnectionsAccepted, got.ConnectionsAcceptRejected)
+	}
 
 	next := validated(t, edgeConfig([]string{startEcho(t)}, nil))
 	next.AcceptRate = config.AcceptRate{PerSecond: 1_000_000, Burst: 1_000_000}
