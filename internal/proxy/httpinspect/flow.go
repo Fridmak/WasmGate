@@ -7,6 +7,7 @@ import (
 	"io"
 
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/framer"
 	"wasmgate/internal/proxy/relay"
 )
 
@@ -17,30 +18,43 @@ func (b *bodyFlow) accept(ctx context.Context, data []byte, readErr error) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if int64(len(data)) > b.left {
-		return fmt.Errorf("%w: bytes beyond content-length", errBodyFraming)
+	maxUnit := relay.IdleBufferSize
+	if b.replace {
+		maxUnit = httpMutationChunk
 	}
-	truncated := readErr != nil && int64(len(data)) < b.left
-	if b.engine != nil {
-		maxChunk := relay.IdleBufferSize
-		if b.replace {
-			maxChunk = httpMutationChunk
-		}
-		for rest := data; len(rest) != 0 || truncated; {
-			n := min(len(rest), maxChunk)
-			end := n == len(rest)
-			if err := b.inspect(ctx, rest[:n], end && truncated); err != nil {
+	c, err := framer.NewCursor(data, b.left, b.started, readErr, framer.Limits{MaxUnit: maxUnit})
+	if err != nil {
+		return err
+	}
+	if b.engine == nil {
+		// No plugin observes this direction, but the declared length must
+		// still advance exactly as a forwarded read would.
+		for {
+			if _, err := c.Next(); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
 				return err
 			}
-			if end {
+		}
+		b.left = c.Remaining()
+	} else {
+		for {
+			u, err := c.Next()
+			if errors.Is(err, io.EOF) {
 				break
 			}
-			rest = rest[n:]
+			if err != nil {
+				return err
+			}
+			if err := b.inspect(ctx, u); err != nil {
+				return err
+			}
+			if u.Flags&abi4.FlagTruncated == 0 {
+				b.left, b.started = c.Remaining(), c.Started()
+			}
 		}
-	} else {
-		b.left -= int64(len(data))
 	}
-	if truncated {
+	if c.Truncated() {
 		if errors.Is(readErr, io.EOF) {
 			readErr = io.ErrUnexpectedEOF
 		}
@@ -49,18 +63,8 @@ func (b *bodyFlow) accept(ctx context.Context, data []byte, readErr error) error
 	return nil
 }
 
-func (b *bodyFlow) inspect(ctx context.Context, chunk []byte, truncated bool) error {
-	var flags abi4.Flags
-	if !b.started {
-		flags |= abi4.FlagFirst
-	}
-	if int64(len(chunk)) == b.left || truncated {
-		flags |= abi4.FlagLast
-	}
-	if truncated {
-		flags |= abi4.FlagTruncated
-	}
-	r, err := b.engine.OnEventResult(ctx, b.connID, b.phase, flags, abi4.Event{Block: chunk, State: b.state.Bytes()})
+func (b *bodyFlow) inspect(ctx context.Context, u framer.Unit) error {
+	r, err := b.engine.OnEventResult(ctx, b.connID, b.phase, u.Flags, abi4.Event{Block: u.Payload, State: b.state.Bytes()})
 	if err != nil {
 		b.metrics.PluginDiscard()
 		return err
@@ -68,14 +72,14 @@ func (b *bodyFlow) inspect(ctx context.Context, chunk []byte, truncated bool) er
 	if r.Verdict != abi4.VerdictAllow {
 		return errPluginDenied
 	}
-	if truncated {
+	if u.Flags&abi4.FlagTruncated != 0 {
 		return nil
 	}
 	if r.MutationPresent {
 		if !b.replace {
 			return errBodyMutationPolicy
 		}
-		if len(r.Mutation) != len(chunk) {
+		if len(r.Mutation) != len(u.Payload) {
 			return errBodyMutation
 		}
 	}
@@ -85,9 +89,7 @@ func (b *bodyFlow) inspect(ctx context.Context, chunk []byte, truncated bool) er
 		}
 	}
 	if r.MutationPresent {
-		copy(chunk, r.Mutation)
+		copy(u.Payload, r.Mutation)
 	}
-	b.left -= int64(len(chunk))
-	b.started = true
 	return nil
 }

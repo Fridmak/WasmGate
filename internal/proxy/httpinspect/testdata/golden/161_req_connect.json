@@ -1,0 +1,26 @@
+{
+  "name": "161_req_connect",
+  "method": "CONNECT",
+  "request_framing": "connect",
+  "response_status": 200,
+  "response_framing": "content_length_5",
+  "plugin": {
+    "body_policy": "both",
+    "mutation_policy": "none",
+    "max_body_bytes": 128,
+    "max_header_bytes": 4096,
+    "inspect_timeout_ms": 1000,
+    "guest": "noop"
+  },
+  "client_chunks": [
+    "Q09OTkVDVCBwbGFpbl9ib3RoLTE2MS5leGFtcGxlLnRlc3Q6NDQzIEhUVFAvMS4xDQpIb3N0OiBleGFtcGxlLnRlc3QNCg0K"
+  ],
+  "backend_chunks": [
+    "SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogNQ0KDQp3b3JsZA=="
+  ],
+  "backend_connected": false,
+  "client_to_proxy": "Q09OTkVDVCBwbGFpbl9ib3RoLTE2MS5leGFtcGxlLnRlc3Q6NDQzIEhUVFAvMS4xDQpIb3N0OiBleGFtcGxlLnRlc3QNCg0K",
+  "proxy_to_backend": "",
+  "backend_to_proxy": "",
+  "proxy_to_client": ""
+}

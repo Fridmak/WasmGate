@@ -1,7 +1,6 @@
 package httpinspect
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,11 +10,12 @@ import (
 	"wasmgate/internal/config"
 	"wasmgate/internal/observe"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/framer"
 )
 
 var (
-	errBodyFraming        = errors.New("proxy: unsupported or invalid HTTP/1 body framing")
-	errBodyTooLarge       = errors.New("proxy: body exceeds max_body_bytes")
+	errBodyFraming        = framer.ErrFraming
+	errBodyTooLarge       = framer.ErrTooLarge
 	errBodyMutation       = errors.New("proxy: body mutation changed chunk length")
 	errBodyMutationPolicy = errors.New("proxy: body mutation requires mutation_policy replace")
 	errPluginDenied       = errors.New("proxy: payload rejected by wasm on_event hook")
@@ -101,34 +101,11 @@ func (x *Exchange) SetPreDialMeta(meta abi4.PreDialMeta) {
 	x.preDial = meta
 }
 
-// contentLength reads framing from the same validated header index used by
-// the guest. A missing length and a declared zero length are different.
+// contentLength reads identity framing through the framer package. The
+// historical table test keeps exercising this package-local name; the decision
+// itself lives in framer.ContentLength.
 func contentLength(block []byte, headers []abi4.Ent) (length int64, present bool, err error) {
-	for _, ent := range headers {
-		name := block[ent.NameOff : ent.NameOff+uint32(ent.NameLen)]
-		switch {
-		case bytes.EqualFold(name, []byte("transfer-encoding")):
-			return 0, false, fmt.Errorf("%w: transfer-encoding is not supported", errBodyFraming)
-		case bytes.EqualFold(name, []byte("upgrade")), bytes.EqualFold(name, []byte("expect")):
-			return 0, false, fmt.Errorf("%w: upgrade and expect are not supported", errBodyFraming)
-		case bytes.EqualFold(name, []byte("content-length")):
-			if present {
-				return 0, false, fmt.Errorf("%w: duplicate content-length", errBodyFraming)
-			}
-			v := bytes.Trim(block[ent.ValOff:ent.ValOff+uint32(ent.ValLen)], " \t")
-			for _, c := range v {
-				if c < '0' || c > '9' {
-					return 0, false, fmt.Errorf("%w: invalid content-length", errBodyFraming)
-				}
-			}
-			length, err = strconv.ParseInt(string(v), 10, 64)
-			if err != nil {
-				return 0, false, fmt.Errorf("%w: invalid content-length", errBodyFraming)
-			}
-			present = true
-		}
-	}
-	return length, present, nil
+	return framer.ContentLength(block, headers)
 }
 
 // PrepareRequest validates and inspects all bytes peeked before the dial.
@@ -144,13 +121,11 @@ func (x *Exchange) PrepareRequest(ctx context.Context, head, body []byte) (abi4.
 		return abi4.VerdictDeny, fmt.Errorf("%w: CONNECT is not supported", errBodyFraming)
 	}
 	x.headRequest = method == "HEAD"
-	x.request.left, _, err = contentLength(head, index[:n])
+	f, err := framer.RequestFraming(head, index[:n], framer.Limits{MaxBody: x.maxBody})
 	if err != nil {
 		return abi4.VerdictDeny, err
 	}
-	if x.request.left > x.maxBody {
-		return abi4.VerdictDeny, fmt.Errorf("%w: request content-length %d", errBodyTooLarge, x.request.left)
-	}
+	x.request.left = f.Length
 	v, err := x.inspectHeaders(ctx, abi4.PhaseRequestHeaders, head, index[:n], &line, x.request.state, x.preDial)
 	if err != nil || v == abi4.VerdictDeny {
 		return v, err
@@ -167,26 +142,12 @@ func (x *Exchange) PrepareResponse(ctx context.Context, head []byte) error {
 	if err != nil {
 		return err
 	}
-	length, present, err := contentLength(head, index[:n])
+	status, _ := strconv.Atoi(string(head[line.PathOff : line.PathOff+uint32(line.PathLen)]))
+	f, err := framer.ResponseFraming(head, index[:n], status, x.headRequest, framer.Limits{MaxBody: x.maxBody})
 	if err != nil {
 		return err
 	}
-	status, _ := strconv.Atoi(string(head[line.PathOff : line.PathOff+uint32(line.PathLen)]))
-	switch {
-	case status < 200:
-		return fmt.Errorf("%w: informational responses are not supported", errBodyFraming)
-	case status == 204 && present, status == 205 && length != 0:
-		return fmt.Errorf("%w: unexpected content-length for status %d", errBodyFraming, status)
-	case x.headRequest || status == 204 || status == 205 || status == 304:
-		// Content-Length on HEAD/304 describes a representation, not a body.
-		length = 0
-	case !present:
-		return fmt.Errorf("%w: response requires content-length", errBodyFraming)
-	}
-	if length > x.maxBody {
-		return fmt.Errorf("%w: response content-length %d", errBodyTooLarge, length)
-	}
-	x.response.left = length
+	x.response.left = f.Length
 	if !x.engine.Plan().Has(abi4.PhaseResponseHeaders) {
 		return nil
 	}
