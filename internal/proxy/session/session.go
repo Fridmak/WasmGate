@@ -1,0 +1,412 @@
+// Package session inspects HTTP/1 messages over one keep-alive connection.
+//
+// It owns the connection, the per-message handoff between the request and
+// response directions, and the engine calls. Framing and unit production are
+// delegated to a BodyAdapter, so a new body mechanism (chunked, buffered) is a
+// new adapter rather than a second session loop.
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"wasmgate/internal/observe"
+	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/framer"
+)
+
+// HeadPolicy selects how many request heads of one connection are inspected.
+type HeadPolicy uint8
+
+const (
+	// HeadFirst inspects only the first request head. It is the compatibility
+	// mode: without a body policy the connection is handed to relay.Join after
+	// that head, which keeps the splice fast path available.
+	HeadFirst HeadPolicy = iota
+	// HeadEach inspects every request head of the connection.
+	HeadEach
+)
+
+// StateScope selects the lifetime of a direction's plugin state.
+type StateScope uint8
+
+const (
+	// ScopeMessage resets a direction's state at each head of that direction.
+	ScopeMessage StateScope = iota
+	// ScopeConnection keeps state until the connection closes.
+	ScopeConnection
+)
+
+// StateModel selects who owns plugin state between calls.
+type StateModel uint8
+
+const (
+	// StateEnvelope carries state in the IN and OUT state sections. The guest
+	// instance returns to the pool after every call, so isolation does not
+	// depend on the pool being correct.
+	StateEnvelope StateModel = iota
+	// StatePinned keeps one guest instance for the whole connection; the guest
+	// stores state in its own memory. The instance is destroyed at connection
+	// end and never reused.
+	StatePinned
+)
+
+// BodyPolicy selects which directions carry body events.
+type BodyPolicy uint8
+
+const (
+	// BodyNone inspects headers only; bodies are forwarded uninspected.
+	BodyNone BodyPolicy = iota
+	// BodyRequest inspects request bodies.
+	BodyRequest
+	// BodyResponse inspects response headers and bodies.
+	BodyResponse
+	// BodyBoth inspects request and response bodies.
+	BodyBoth
+)
+
+// MutationMode selects whether body events may replace payload bytes.
+type MutationMode uint8
+
+const (
+	// MutationNone refuses every body replacement.
+	MutationNone MutationMode = iota
+	// MutationReplace allows same-length replacements.
+	MutationReplace
+)
+
+// Options is the immutable per-connection session policy. It is resolved from
+// the listener configuration before the first event; the loop never reads
+// configuration strings.
+type Options struct {
+	// HeadPolicy selects first-only or per-message head inspection.
+	HeadPolicy HeadPolicy
+	// StateScope selects the state lifetime; StatePinned only supports
+	// ScopeConnection.
+	StateScope StateScope
+	// StateModel selects envelope or pinned state ownership.
+	StateModel StateModel
+	// Body selects the inspected body directions.
+	Body BodyPolicy
+	// Mutation selects whether allowed body events may replace bytes.
+	Mutation MutationMode
+	// MaxHeader bounds one request or response head in bytes.
+	MaxHeader int
+	// MaxBody bounds one message body in bytes, per direction and message.
+	MaxBody int64
+	// InspectTimeout bounds one head read once its first byte arrived. A
+	// connection idle between keep-alive messages is not cut by it.
+	InspectTimeout time.Duration
+	// IdleTimeout closes a connection that is silent in both directions.
+	// Zero disables the watchdog.
+	IdleTimeout time.Duration
+}
+
+// CloseReason categorises why a session ended.
+type CloseReason uint8
+
+const (
+	// CloseEOF means the peer closed cleanly between messages.
+	CloseEOF CloseReason = iota
+	// CloseReset means a socket error ended the session.
+	CloseReset
+	// CloseDenied means a guest verdict rejected a message.
+	CloseDenied
+	// CloseFraming means the HTTP/1 framing was invalid or unsupported.
+	CloseFraming
+	// CloseIdle means the idle watchdog fired.
+	CloseIdle
+)
+
+// Result reports the bytes relayed in each direction and the observed close.
+type Result struct {
+	// Rx is the number of response bytes written to the client.
+	Rx int64
+	// Tx is the number of request bytes written to the upstream.
+	Tx int64
+	// Close is the reason the session stopped.
+	Close CloseReason
+}
+
+// Engine is the subset of the ABI v4 engine a session needs. It is an
+// interface so a budget decorator or a test fake can stand in.
+type Engine interface {
+	// OnEventResult dispatches one event and returns its validated effects.
+	OnEventResult(ctx context.Context, connID uint64, phase abi4.Phase, flags abi4.Flags, ev abi4.Event) (abi4.EventResult, error)
+	// Plan returns the phases this listener inspects.
+	Plan() abi4.Plan
+	// Caps returns the guest capability bits.
+	Caps() abi4.Caps
+}
+
+// PinnedEngine is one guest instance reserved for a connection. It satisfies
+// Engine, so the loop dispatches through the same interface. The alias keeps
+// the engine package and the budget decorator able to implement Pinner with an
+// identical method signature.
+type PinnedEngine = abi4.PinnedEngine
+
+// Pinner reserves a guest instance for a connection. The ABI v4 engine and the
+// budget decorator implement it; a fake may implement it in tests. It is
+// required only for StatePinned.
+type Pinner interface {
+	// Pin reserves one instance. It blocks while the instance budget is
+	// exhausted and fails when ctx ends first.
+	Pin(ctx context.Context) (PinnedEngine, error)
+}
+
+// Preread owns the bytes read from the client before the upstream dial. The
+// first headLen bytes are a complete request head that the caller already
+// inspected; the rest may hold request body bytes and pipelined messages.
+type Preread struct {
+	prefix  []byte
+	headLen int
+}
+
+// NewPreread copies prefix and marks its first headLen bytes as an already
+// inspected request head. It panics when headLen is outside prefix: a caller
+// error at this boundary would otherwise corrupt the message stream.
+func NewPreread(prefix []byte, headLen int) Preread {
+	if headLen < 0 || headLen > len(prefix) {
+		panic("session: preread head length outside prefix")
+	}
+	return Preread{prefix: append([]byte(nil), prefix...), headLen: headLen}
+}
+
+// Bytes returns the owned preread prefix. The caller must not modify it and
+// must not retain it beyond the session call that received it.
+func (p Preread) Bytes() []byte { return p.prefix }
+
+// HeadLen returns the length of the already inspected request head.
+func (p Preread) HeadLen() int { return p.headLen }
+
+// Unit is one body unit produced by a BodyAdapter.
+type Unit struct {
+	// Wire holds the bytes to forward, valid until the next Next call.
+	Wire []byte
+	// Payload is the inspected part of Wire. For identity framing it equals
+	// Wire; a buffered adapter may report a different view.
+	Payload []byte
+	// Flags carries First, Last and Truncated in the ABI v4 encoding.
+	Flags abi4.Flags
+}
+
+// Decision is the guest decision a body adapter may apply to the last unit.
+type Decision struct {
+	// Mutation is a same-length replacement for the last unit's payload.
+	Mutation []byte
+	// MutationPresent distinguishes an empty replacement from no replacement.
+	MutationPresent bool
+}
+
+// BodyAdapter produces the body units of one message direction. Session never
+// reads the wire for a body directly: the adapter owns framing and decides
+// which bytes of the last unit may be forwarded.
+type BodyAdapter interface {
+	// Next returns the next unit, or io.EOF at the end of the message. A
+	// non-EOF error means no further unit can be produced. The unit aliases
+	// dst and is invalid after the next call.
+	Next(dst []byte) (Unit, error)
+	// Confirmed reports how many prefix bytes of the last unit may be
+	// forwarded. It is zero when the adapter is still withholding bytes.
+	Confirmed() int
+	// Replace applies a guest decision to the last unit. An adapter that
+	// cannot replace returns an error instead of dropping the decision.
+	Replace(decision Decision) error
+}
+
+var (
+	errHeaderMutation = errors.New("proxy: header mutations are not supported")
+	errDenied         = errors.New("proxy: message rejected by wasm on_event hook")
+	errPinnedModel    = errors.New("proxy: state_model pinned requires a pinning engine")
+	errPinnedScope    = errors.New("proxy: state_model pinned requires state_scope connection")
+	errNoAdapter      = errors.New("proxy: no body adapter for this framing")
+)
+
+// Session is one HTTP/1 connection under inspection. It is created before the
+// upstream dial so the first head can be inspected and routed, then Run drives
+// the connection until both directions finish.
+type Session struct {
+	eng     Engine
+	call    Engine // pinned engine when StateModel is StatePinned
+	pinned  PinnedEngine
+	o       Options
+	connID  uint64
+	metrics *observe.Metrics
+	states  *states
+	pre     abi4.PreDialMeta
+	first   firstRequest
+	ready   bool
+	closed  bool
+}
+
+type firstRequest struct {
+	head    []byte
+	headReq bool
+	framing framer.Framing
+}
+
+// New validates the options and prepares the per-connection state. It pins a
+// guest instance for StatePinned before the first event; Close releases it.
+//
+// A nil metrics is allowed and disables the per-connection counters.
+func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *observe.Metrics) (*Session, error) {
+	if eng == nil {
+		return nil, errors.New("proxy: session requires an engine")
+	}
+	if o.HeadPolicy != HeadFirst && o.HeadPolicy != HeadEach {
+		return nil, fmt.Errorf("proxy: invalid head policy %d", o.HeadPolicy)
+	}
+	if o.StateScope != ScopeMessage && o.StateScope != ScopeConnection {
+		return nil, fmt.Errorf("proxy: invalid state scope %d", o.StateScope)
+	}
+	if o.StateModel != StateEnvelope && o.StateModel != StatePinned {
+		return nil, fmt.Errorf("proxy: invalid state model %d", o.StateModel)
+	}
+	if o.StateModel == StatePinned && o.StateScope != ScopeConnection {
+		return nil, errPinnedScope
+	}
+	if o.Body > BodyBoth {
+		return nil, fmt.Errorf("proxy: invalid body policy %d", o.Body)
+	}
+	if o.Mutation != MutationNone && o.Mutation != MutationReplace {
+		return nil, fmt.Errorf("proxy: invalid mutation mode %d", o.Mutation)
+	}
+	if o.Mutation == MutationReplace && o.Body == BodyNone {
+		return nil, errors.New("proxy: body mutation requires a body policy")
+	}
+	if o.MaxHeader <= 0 {
+		return nil, fmt.Errorf("proxy: invalid max_header_bytes %d", o.MaxHeader)
+	}
+	if o.MaxBody <= 0 {
+		return nil, fmt.Errorf("proxy: invalid max_body_bytes %d", o.MaxBody)
+	}
+	if o.InspectTimeout <= 0 {
+		return nil, fmt.Errorf("proxy: invalid inspect timeout %s", o.InspectTimeout)
+	}
+	s := &Session{eng: eng, call: eng, o: o, connID: connID, metrics: metrics}
+	st, err := newStates(eng, o)
+	if err != nil {
+		return nil, err
+	}
+	s.states = st
+	if o.StateModel == StatePinned {
+		pinner, ok := eng.(Pinner)
+		if !ok {
+			return nil, errPinnedModel
+		}
+		pinned, err := pinner.Pin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		s.pinned = pinned
+		s.call = pinned
+	}
+	return s, nil
+}
+
+// SetPreDialMeta attaches connection metadata to the first request-head event.
+// It must be called before PrepareRequest; later heads never carry it.
+func (s *Session) SetPreDialMeta(meta abi4.PreDialMeta) {
+	s.pre = meta
+}
+
+// PrepareRequest parses and inspects the first request head before the dial.
+// It records the head and its framing for Run. A returned error or deny means
+// the connection must not be dialed.
+func (s *Session) PrepareRequest(ctx context.Context, head []byte) (abi4.Verdict, error) {
+	if s.ready {
+		return abi4.VerdictDeny, errors.New("proxy: request already prepared")
+	}
+	headReq, f, verdict, err := s.prepareHead(ctx, head, true)
+	if err != nil {
+		return abi4.VerdictDeny, err
+	}
+	s.first = firstRequest{head: append([]byte(nil), head...), headReq: headReq, framing: f}
+	s.ready = true
+	return verdict, nil
+}
+
+// Close releases the pinned instance, if any. It is safe to call twice and is
+// required when a connection is abandoned before Run.
+func (s *Session) Close() error {
+	if s == nil || s.closed {
+		return nil
+	}
+	s.closed = true
+	if s.pinned != nil {
+		return s.pinned.Close()
+	}
+	return nil
+}
+
+// prepareHead parses one request head, derives its framing and dispatches the
+// request-header event. first selects the pre-dial metadata and the one
+// allowed route verdict.
+func (s *Session) prepareHead(ctx context.Context, head []byte, first bool) (headReq bool, f framer.Framing, verdict abi4.Verdict, err error) {
+	var index [abi4.DefaultHeaderIndexCap]abi4.Ent
+	n, line, err := abi4.SplitHeaders(head, index[:])
+	if err != nil {
+		return false, framer.Framing{}, abi4.VerdictDeny, err
+	}
+	if string(head[:line.MethodLen]) == "CONNECT" {
+		return false, framer.Framing{}, abi4.VerdictDeny, fmt.Errorf("%w: CONNECT is not supported", framer.ErrFraming)
+	}
+	f, err = framer.RequestFraming(head, index[:n], s.limits())
+	if err != nil {
+		return false, framer.Framing{}, abi4.VerdictDeny, err
+	}
+	meta := abi4.PreDialMeta{}
+	if first {
+		meta = s.pre
+	}
+	verdict, err = s.inspectHead(ctx, dirRequest, abi4.PhaseRequestHeaders, head, index[:n], &line, meta)
+	if err != nil {
+		return false, framer.Framing{}, abi4.VerdictDeny, err
+	}
+	return string(head[:line.MethodLen]) == "HEAD", f, verdict, nil
+}
+
+// limits returns the framing bounds shared by both directions.
+func (s *Session) limits() framer.Limits {
+	return framer.Limits{MaxHead: s.o.MaxHeader, MaxBody: s.o.MaxBody}
+}
+
+// inspectHead dispatches one head event, refuses header mutation and commits
+// returned state on allow. Header ops are a later phase; silently dropping an
+// OUT mutation would let a guest believe it rewrote the head.
+func (s *Session) inspectHead(ctx context.Context, dir direction, phase abi4.Phase, block []byte, index []abi4.Ent, line *abi4.StartLine, meta abi4.PreDialMeta) (abi4.Verdict, error) {
+	s.states.begin(dir)
+	r, err := s.call.OnEventResult(ctx, s.connID, phase, abi4.FlagFirst|abi4.FlagLast, abi4.Event{
+		Block: meta.Block(block), Index: index, Start: line,
+		State: s.states.bytes(dir), Conn: meta.Conn, Counters: meta.Counters,
+	})
+	if err != nil {
+		s.metrics.PluginDiscard()
+		return abi4.VerdictDeny, err
+	}
+	if r.MutationPresent {
+		return abi4.VerdictDeny, errHeaderMutation
+	}
+	if r.StatePresent {
+		if err := s.states.commit(dir, r.State); err != nil {
+			return abi4.VerdictDeny, err
+		}
+	}
+	return r.Verdict, nil
+}
+
+// bodyAdapter builds the adapter for one direction. Inspected directions use
+// the framed adapter; uninspected ones use head-only, which forwards the body
+// without producing plugin events. Both still enforce the declared length, so
+// the next message starts at the same byte.
+func bodyAdapter(inspect, mutate bool, r *connReader, f framer.Framing, lim framer.Limits) (BodyAdapter, error) {
+	if f.Kind != framer.Identity {
+		return nil, fmt.Errorf("%w: framing kind %d", framer.ErrFraming, f.Kind)
+	}
+	if inspect {
+		return newFramedAdapter(r, f, lim, mutate)
+	}
+	return newHeadOnlyAdapter(r, f, lim)
+}
