@@ -1,0 +1,21 @@
+[package]
+name = "wasmgate_plugin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# wg-common lives beside the reference guests in the WasmGate checkout. When
+# this project is not created under plugins/, point the path at
+# <checkout>/plugins/examples/common.
+wg-common = { path = "../examples/common" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

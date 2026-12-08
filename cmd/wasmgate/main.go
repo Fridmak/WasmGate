@@ -24,6 +24,11 @@ import (
 var version = "dev"
 
 func main() {
+	// Subcommands are dispatched before the process-wide flag set is touched, so
+	// the existing "wasmgate -config ..." form keeps its flags and defaults.
+	if len(os.Args) > 1 && os.Args[1] == "plugin" {
+		os.Exit(runPluginCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "fatal:", err)
 		os.Exit(1)
