@@ -1,9 +1,6 @@
 package httpinspect
 
 import (
-	"context"
-	"errors"
-	"io"
 	"net"
 	"testing"
 	"time"
@@ -63,48 +60,3 @@ func TestReadHeaderBlockRejectsOversizedAndHTTP2(t *testing.T) {
 		})
 	}
 }
-
-func TestWatchHTTPIdleExpiresAndTouchExtends(t *testing.T) {
-	expired := make(chan struct{}, 1)
-	touch, stop := watchHTTPIdle(30*time.Millisecond, func() { expired <- struct{}{} })
-	defer stop()
-	touch()
-	select {
-	case <-expired:
-		t.Fatal("idle watchdog fired immediately after touch")
-	case <-time.After(10 * time.Millisecond):
-	}
-	select {
-	case <-expired:
-	case <-time.After(time.Second):
-		t.Fatal("idle watchdog did not fire")
-	}
-}
-
-func TestExchangeJoinRelaysResponse(t *testing.T) {
-	x := &Exchange{
-		engine:         httpTestEngine(t, v4Verdict(0), bodyTestPlan),
-		maxHeader:      256,
-		inspectTimeout: time.Second,
-		request:        bodyFlow{left: 0},
-		response:       bodyFlow{left: 0},
-	}
-	server := &scriptedHTTPConn{reads: []string{"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"}}
-	client := &scriptedHTTPConn{}
-	rx, tx := x.Join(context.Background(), client, server, 0)
-	const response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
-	if tx != 0 || rx != int64(len(response)) || client.wrote.String() != response {
-		t.Fatalf("join = (%d, %d, %q)", rx, tx, client.wrote.String())
-	}
-}
-
-func TestWriteHTTPDetectsShortWrite(t *testing.T) {
-	short := shortWriter{}
-	if _, err := writeHTTP(short, []byte("data"), func() {}); !errors.Is(err, io.ErrShortWrite) {
-		t.Fatalf("short write error = %v", err)
-	}
-}
-
-type shortWriter struct{}
-
-func (shortWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }

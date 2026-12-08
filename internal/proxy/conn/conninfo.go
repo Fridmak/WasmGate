@@ -78,12 +78,6 @@ func buildConnInfo(client, server net.Conn, base, sni, alpn []byte, tlsTerminate
 	return info, payload
 }
 
-// preDialMode reports whether the resolved pipeline dispatches an event before
-// the upstream dial. Stream chunks are post-dial and must not allocate metadata.
-func preDialMode(mode pruntime.PluginMode) bool {
-	return mode == pruntime.PluginHeaders || mode == pruntime.PluginOnce || mode == pruntime.PluginHTTP
-}
-
 // preDialMeta assembles the optional metadata for the first pre-dial event.
 // base is the event block before the SNI/ALPN payload; counters is nil unless
 // the guest declared CapRateCounters. withConn gates ConnInfo so the copy of

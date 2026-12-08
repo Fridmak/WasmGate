@@ -328,7 +328,7 @@ func runIsolation(t *testing.T, sharedSlot bool) int64 {
 		if err != nil {
 			t.Fatalf("new session: %v", err)
 		}
-		verdict, err := sess.PrepareRequest(context.Background(), []byte(head))
+		verdict, err := sess.PrepareRequest(context.Background(), []byte(head), []byte(req[len(head):]))
 		if err != nil || verdict != abi4.VerdictAllow {
 			// A deny here is the detector firing: the first event already read
 			// state that belongs to another connection.

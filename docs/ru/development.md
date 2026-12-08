@@ -19,7 +19,9 @@ internal/proxy/conn/    pipeline соединения и dial
 internal/proxy/server/  жизненный цикл листенеров и probes
 internal/proxy/backend/ пулы, балансировка, health и breakers
 internal/proxy/relay/  двунаправленный relay и idle/splice paths
-internal/proxy/httpinspect/ HTTP/1 framing и body policy
+internal/proxy/framer/ framing тела HTTP/1 и ограниченные units
+internal/proxy/session/ инспекция head и body HTTP/1
+internal/proxy/httpinspect/ ограниченный сбор request-head HTTP/1
 internal/plugin/abi4/engine/ рантайм ABI v4 и hooks
 internal/plugin/abi4/envelope/ IN envelope и HTTP indexing
 internal/plugin/abi4/output/ OUT envelope

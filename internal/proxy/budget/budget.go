@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -232,7 +231,7 @@ func (l *Listener) Charge(now time.Time, d time.Duration) {
 // Engine decorates an abi4.Engine with the connection and listener budgets.
 // It exposes the abi4.Engine method set (Plan, Caps, Retain, Release, and the
 // typed event entry points), so it satisfies the Plan/Caps/OnEventResult
-// engine shape used by the HTTP exchange and by the planned session layer.
+// engine shape used by the HTTP session.
 //
 // Every on_event entry point is overridden, not merely the embedded
 // OnEventResult: the embedded adapter methods call the inner engine directly
@@ -252,8 +251,6 @@ type Engine struct {
 	// Now is the clock used for listener refill accounting. Nil selects
 	// time.Now. Tests inject a fake clock through this field.
 	Now func() time.Time
-
-	idxPool sync.Pool
 }
 
 func (e *Engine) now() time.Time {
@@ -370,31 +367,6 @@ func (p *Pinned) OnEventResult(ctx context.Context, connID uint64, phase abi4.Ph
 
 // Close destroys the pinned instance. It is safe to call twice.
 func (p *Pinned) Close() error { return p.inner.Close() }
-
-// OnRequestHeaders validates and indexes a complete request head, then
-// dispatches it through the budget gate.
-func (e *Engine) OnRequestHeaders(ctx context.Context, connID uint64, block []byte) (abi4.Verdict, error) {
-	if e == nil || e.Engine == nil {
-		return abi4.VerdictAllow, nil
-	}
-	buf, _ := e.idxPool.Get().(*[]abi4.Ent)
-	if buf == nil {
-		capacity := e.Engine.HeaderIndexCap()
-		if capacity <= 0 {
-			capacity = abi4.DefaultHeaderIndexCap
-		}
-		b := make([]abi4.Ent, capacity)
-		buf = &b
-	}
-	defer e.idxPool.Put(buf)
-	n, start, err := abi4.SplitHeaders(block, *buf)
-	if err != nil {
-		return abi4.VerdictDeny, err
-	}
-	return e.OnEvent(ctx, connID, abi4.PhaseRequestHeaders, abi4.FlagFirst|abi4.FlagLast, abi4.Event{
-		Block: block, Index: (*buf)[:n], Start: &start,
-	})
-}
 
 // OnOpaqueFirst dispatches the pre-dial first client-to-server chunk.
 func (e *Engine) OnOpaqueFirst(ctx context.Context, connID uint64, chunk []byte) (abi4.Verdict, error) {

@@ -84,15 +84,16 @@ plugin:
   hook_budget_per_conn: 250ms
 ```
 
-**In `headers` mode any `body_policy` limits the connection to one HTTP/1
-exchange.** In `http` mode every message is framed and inspected, and the
-connection stays open. The policy only selects which body events the guest
-sees; framing is enforced in both directions either way, and `response` and
-`both` also dispatch the response head. A `headers` exchange
-closes both sockets after the first final response, even if the backend keeps
-its socket open; `http` closes only on a deny, a framing error, an early final
-response during an unfinished upload, or a peer close. Headers are not
-rewritten to advertise a close.
+**A `body_policy` frames exactly one request and one response.** It selects
+the body events the guest sees; framing is enforced in both directions either
+way, and `response` and `both` also dispatch the response head. In `headers`
+mode the policy belongs to the single opening request the mode inspects, so
+both sockets close after its final response: that is a property of the mode
+combined with the policy, not a limit of the inspection engine, which supports
+many messages per connection. In `http` mode the same policy applies to every
+message of the connection, and the connection stays open until a deny, a
+framing error, an early final response during an unfinished upload, or a peer
+close. Headers are not rewritten to advertise a close.
 
 ```yaml
 plugin:

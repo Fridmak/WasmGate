@@ -100,9 +100,9 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	if rl.PluginV4 != nil {
 		caps = rl.PluginV4.Caps()
 	}
-	// ConnInfo and counters are pre-dial metadata: only once and headers modes
-	// dispatch an event before the dial. Stream chunks are post-dial.
-	preDial := rl.PluginV4 != nil && preDialMode(rl.Pipeline.Mode)
+	// ConnInfo and counters are pre-dial metadata: only modes that dispatch an
+	// event before the dial can carry them. Stream chunks are post-dial.
+	preDial := rl.PluginV4 != nil && rl.Pipeline.PreDial
 	wantConnInfo := preDial && caps.Has(abi4.CapConnInfo)
 	wantCounters := preDial && caps.Has(abi4.CapRateCounters)
 	now := time.Now()
@@ -257,85 +257,33 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		}
 	}
 
-	// L7 inspection before dialing. The HTTP exchange path is opt-in and does
-	// not participate in the opaque relay or the header-only splice path.
+	// L7 inspection before dialing. HTTP inspection is always driven by a
+	// session: a body policy runs one framed exchange, and a head-only
+	// connection is handed to the opaque relay after the first head.
 	var streamHook relay.Inspector
-	var exchange *httpinspect.Exchange
 	var httpSession *session.Session
 	var httpPreread session.Preread
 	if plugin != nil {
 		switch rl.Pipeline.Mode {
-		case pruntime.PluginHeaders:
+		case pruntime.PluginHeaders, pruntime.PluginHTTP:
+			label := "headers"
+			if rl.Pipeline.Mode == pruntime.PluginHTTP {
+				label = "http"
+			}
 			_, wrapped, err := tlspeek.PeekChunk(client, rl.Cfg.DialTimeout)
 			if err != nil {
 				return
 			}
 			pc, ok := wrapped.(*tlspeek.Conn)
 			if !ok {
-				p.log.Error("headers mode: peek did not return a buffered connection", "listener", listenerName)
+				p.log.Error(label+" mode: peek did not return a buffered connection", "listener", listenerName)
 				return
 			}
 			client = pc
 			prefix, headers, err := httpinspect.ReadHeaderBlock(pc, rl.Cfg.Plugin.MaxHeaderBytes, rl.Cfg.Plugin.InspectTimeout)
 			if err != nil {
 				p.metrics.HeaderIncomplete()
-				if ok, dropped := p.sampler.Allow("headers:" + listenerName); ok {
-					p.log.Warn("request header block rejected",
-						"listener", listenerName,
-						"err", err,
-						"suppressed", dropped,
-					)
-				}
-				return
-			}
-			var verdict abi4.Verdict
-			meta := preDialMeta(client, headers, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
-			if rl.Pipeline.Body {
-				exchange = httpinspect.NewExchange(plugin, connID, rl.Cfg.Plugin, rl.Pipeline.ReplaceBody, p.metrics)
-				exchange.SetPreDialMeta(meta)
-				verdict, err = exchange.PrepareRequest(connCtx, headers, prefix[len(headers):])
-			} else {
-				verdict, err = plugin.OnRequestHeadersMeta(connCtx, connID, headers, meta)
-				if err != nil {
-					p.metrics.PluginDiscard()
-				}
-			}
-			if err != nil || verdict == abi4.VerdictDeny {
-				p.metrics.RejectPlugin()
-				if ok, dropped := p.sampler.Allow("headers_plugin:" + listenerName); ok {
-					p.log.Warn("request rejected during HTTP inspection",
-						"listener", listenerName,
-						"err", err,
-						"suppressed", dropped,
-					)
-				}
-				return
-			}
-			if routed, ok := selectRoutePool(rl, int32(verdict)); !ok {
-				p.metrics.RejectPlugin()
-				p.log.Warn("wasm on_event selected an unknown route pool", "listener", listenerName, "verdict", verdict)
-				return
-			} else if routed != nil {
-				targetPool = routed
-			}
-
-		case pruntime.PluginHTTP:
-			// One read of the first head decides the route; the session then
-			// owns every subsequent message of this connection.
-			_, wrapped, err := tlspeek.PeekChunk(client, rl.Cfg.DialTimeout)
-			if err != nil {
-				return
-			}
-			pc, ok := wrapped.(*tlspeek.Conn)
-			if !ok {
-				p.log.Error("http mode: peek did not return a buffered connection", "listener", listenerName)
-				return
-			}
-			client = pc
-			prefix, headers, err := httpinspect.ReadHeaderBlock(pc, rl.Cfg.Plugin.MaxHeaderBytes, rl.Cfg.Plugin.InspectTimeout)
-			if err != nil {
-				p.metrics.HeaderIncomplete()
-				if ok, dropped := p.sampler.Allow("http:" + listenerName); ok {
+				if ok, dropped := p.sampler.Allow(label + ":" + listenerName); ok {
 					p.log.Warn("request header block rejected",
 						"listener", listenerName,
 						"err", err,
@@ -347,27 +295,26 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			meta := preDialMeta(client, headers, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
 			var verdict abi4.Verdict
 			if rl.Pipeline.HeadPolicy == session.HeadEach || rl.Pipeline.Body {
-				httpSession, err = session.New(connCtx, plugin, sessionOptions(rl), connID, p.metrics)
+				sess, err := session.New(connCtx, plugin, sessionOptions(rl), connID, p.metrics)
 				if err != nil {
 					p.metrics.RejectPlugin()
-					p.log.Warn("http session rejected", "listener", listenerName, "err", err)
+					p.log.Warn(label+" session rejected", "listener", listenerName, "err", err)
 					return
 				}
-				defer httpSession.Close()
-				httpSession.SetPreDialMeta(meta)
-				verdict, err = httpSession.PrepareRequest(connCtx, headers)
+				defer sess.Close()
+				sess.SetPreDialMeta(meta)
+				httpSession = sess
+				verdict, err = sess.PrepareRequest(connCtx, headers, prefix[len(headers):])
 				httpPreread = session.NewPreread(prefix, len(headers))
 			} else {
-				// head_policy: first without a body policy inspects one head and
-				// then hands the connection to relay.Join, keeping splice.
-				verdict, err = plugin.OnRequestHeadersMeta(connCtx, connID, headers, meta)
-				if err != nil {
-					p.metrics.PluginDiscard()
-				}
+				// One inspected head, then relay.Join: splice stays available
+				// for the rest of the connection (I2b.5). The head-only entry
+				// point reserves no state or pinned instance.
+				verdict, err = session.InspectFirstHead(connCtx, plugin, sessionOptions(rl), connID, headers, meta, p.metrics)
 			}
 			if err != nil || verdict == abi4.VerdictDeny {
 				p.metrics.RejectPlugin()
-				if ok, dropped := p.sampler.Allow("http_plugin:" + listenerName); ok {
+				if ok, dropped := p.sampler.Allow(label + "_plugin:" + listenerName); ok {
 					p.log.Warn("request rejected during HTTP inspection",
 						"listener", listenerName,
 						"err", err,
@@ -488,8 +435,6 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	case httpSession != nil:
 		result, _ := httpSession.Run(connCtx, httpPreread, client, server)
 		rx, tx = result.Rx, result.Tx
-	case exchange != nil:
-		rx, tx = exchange.Join(connCtx, client, server, rl.Cfg.IdleTimeout)
 	default:
 		rx, tx = relay.Join(connCtx, client, server, rl.Cfg.IdleTimeout, streamHook, p.metrics, connID)
 	}

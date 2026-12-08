@@ -37,7 +37,12 @@ type connReader struct {
 	src     io.Reader
 	pending []byte
 	headBuf []byte
-	touch   func()
+	// chunk bounds one read while looking for a head terminator. A wide
+	// reader uses the relay buffer size instead, so body bytes coalesced with
+	// a response head are taken in one block (the one-exchange contract).
+	chunk int
+	wide  bool
+	touch func()
 }
 
 // newConnReader wraps src with prefix already read from it. prefix aliases
@@ -47,7 +52,7 @@ func newConnReader(src io.Reader, prefix []byte, touch func()) *connReader {
 	if touch == nil {
 		touch = func() {}
 	}
-	return &connReader{src: src, pending: prefix, touch: touch}
+	return &connReader{src: src, pending: prefix, chunk: readChunk, touch: touch}
 }
 
 // Read serves buffered bytes first, then reads from the underlying source. The
@@ -109,8 +114,10 @@ func (r *connReader) readHead(max int, timeout time.Duration) ([]byte, error) {
 			deadlineSet = true
 		}
 		free := max - len(data)
-		if free > readChunk {
-			free = readChunk
+		if r.wide {
+			free = r.chunk
+		} else if free > r.chunk {
+			free = r.chunk
 		}
 		n, err := r.fill(free)
 		if n > 0 {

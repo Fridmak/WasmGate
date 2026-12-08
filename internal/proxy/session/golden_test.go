@@ -166,7 +166,7 @@ func replayGolden(t *testing.T, tr goldenTranscript, adapter string) {
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
-	verdict, err := sess.PrepareRequest(context.Background(), clientBytes[:headEnd])
+	verdict, err := sess.PrepareRequest(context.Background(), clientBytes[:headEnd], clientBytes[headEnd:])
 	if err != nil || verdict != abi4.VerdictAllow {
 		// A refused first head never reaches the backend in either path.
 		if len(wantBackend) != 0 {

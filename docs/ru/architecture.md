@@ -52,7 +52,9 @@ WasmGate разделён на **data plane** (сам прокси) и опци�
 | `internal/proxy/server` | bind листенеров, accept, reload, probes и shutdown |
 | `internal/proxy/backend` | пулы, балансировка, health и circuit breaker |
 | `internal/proxy/relay` | двунаправленный relay, half-close, idle watchdog и splice |
-| `internal/proxy/httpinspect` | HTTP/1 headers, framing, body policy и mutation |
+| `internal/proxy/framer` | решения о framing тела HTTP/1 и ограниченные units |
+| `internal/proxy/session` | инспекция head и body HTTP/1 на одном соединении |
+| `internal/proxy/httpinspect` | ограниченный сбор request-head HTTP/1 до dial |
 | `internal/plugin/abi4/engine` | рантайм ABI v4, lifecycle инстансов, dispatch и hooks |
 | `internal/plugin/abi4/envelope` | IN envelope ABI v4 и HTTP header indexing |
 | `internal/plugin/abi4/output` | OUT envelope ABI v4 |
