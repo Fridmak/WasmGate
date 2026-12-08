@@ -13,6 +13,7 @@ pub const CAP_STATE_OUT: i64 = 1 << 5;
 pub const CAP_OPAQUE: i64 = 1 << 6;
 pub const CAP_MUTATION: i64 = 1 << 7;
 pub const CAP_LIFECYCLE: i64 = 1 << 8;
+pub const CAP_RATE_COUNTERS: i64 = 1 << 12;
 pub const CAP_HTTP_HEADERS: i64 = CAP_HEADER_INDEX | CAP_START_LINE;
 
 pub const ALLOW: i32 = 0;
@@ -75,12 +76,14 @@ const MAX_PAYLOAD: usize = 1 << 30;
 const ENTRY_LEN: usize = 16;
 const START_LEN: usize = 24;
 const CONN_LEN: usize = 80;
+const COUNTERS_LEN: usize = 24;
 const SEC_BLOB: u16 = 1;
 const SEC_INDEX: u16 = 2;
 const SEC_START: u16 = 3;
 const SEC_CONN: u16 = 4;
 const SEC_STATE: u16 = 5;
 const SEC_MUTATION: u16 = 6;
+const SEC_COUNTERS: u16 = 8;
 
 fn view(raw: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
     raw.get(offset..offset.checked_add(len)?)
@@ -201,6 +204,62 @@ pub struct Event<'a> {
     state: Option<&'a [u8]>,
     headers: HeaderIndex<'a>,
     start: Option<StartLine<'a>>,
+    conn: Option<ConnInfo<'a>>,
+    counters: Option<Counters>,
+    payload_len: usize,
+}
+
+/// Connection metadata from IN section 4. It is sent only to guests declaring
+/// `CAP_CONN_INFO` and only on pre-dial events (`once` and request headers).
+/// SNI and ALPN are attacker-controlled bytes: treat them as untrusted.
+///
+/// In passthrough mode `alpn` is the client's raw ALPN extension body: a
+/// two-byte list length followed by one-byte-length protocol entries. When the
+/// listener terminates TLS, `alpn` is the single negotiated protocol.
+#[derive(Clone, Copy)]
+pub struct ConnInfo<'a> {
+    pub flags: u32,
+    pub family: u8,
+    pub remote_port: u16,
+    pub local_port: u16,
+    pub sni: &'a [u8],
+    pub alpn: &'a [u8],
+}
+
+impl ConnInfo<'_> {
+    pub const FLAG_SNI: u32 = 1;
+    pub const FLAG_ALPN: u32 = 2;
+    pub const FLAG_TLS_TERMINATED: u32 = 4;
+    pub const FLAG_UPSTREAM_KNOWN: u32 = 8;
+
+    pub fn sni_present(self) -> bool {
+        self.flags & Self::FLAG_SNI != 0
+    }
+
+    pub fn alpn_present(self) -> bool {
+        self.flags & Self::FLAG_ALPN != 0
+    }
+
+    pub fn tls_terminated(self) -> bool {
+        self.flags & Self::FLAG_TLS_TERMINATED != 0
+    }
+
+    pub fn upstream_known(self) -> bool {
+        self.flags & Self::FLAG_UPSTREAM_KNOWN != 0
+    }
+}
+
+/// Kernel rate-limit snapshot from IN section 8. Sent only to guests declaring
+/// `CAP_RATE_COUNTERS` and only on pre-dial events. The kernel limit check runs
+/// before the plugin, so these values can only support a stricter decision.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub struct Counters {
+    pub ip_window: u32,
+    pub subnet_window: u32,
+    pub ip_concurrent: u32,
+    pub subnet_concurrent: u32,
+    pub ban_strikes: u32,
+    pub window_ms: u32,
 }
 
 impl<'a> Event<'a> {
@@ -223,6 +282,9 @@ impl<'a> Event<'a> {
             state: None,
             headers: HeaderIndex { bytes: &[], blob },
             start: None,
+            conn: None,
+            counters: None,
+            payload_len: blob.bytes.len(),
         };
         for &s in &env.sections[1..env.count] {
             let data = env.section_bytes(s);
@@ -265,8 +327,43 @@ impl<'a> Event<'a> {
                     if s.offset < env.arena.end || s.count != 0 || s.len != CONN_LEN {
                         return None;
                     }
-                    blob.optional(u32_at(data, 48)?, u32_at(data, 52)?)?;
-                    blob.optional(u32_at(data, 56)?, u32_at(data, 60)?)?;
+                    let sni_off = u32_at(data, 48)?;
+                    let sni_len = u32_at(data, 52)?;
+                    let alpn_off = u32_at(data, 56)?;
+                    let alpn_len = u32_at(data, 60)?;
+                    let sni = blob.optional(sni_off, sni_len)?;
+                    let alpn = blob.optional(alpn_off, alpn_len)?;
+                    // The payload ends where the first non-empty metadata view
+                    // starts, so a guest scanning the blob can skip SNI/ALPN.
+                    let mut payload = blob.bytes.len();
+                    if sni_len != 0 {
+                        payload = payload.min(sni_off.checked_sub(blob.base)?);
+                    }
+                    if alpn_len != 0 {
+                        payload = payload.min(alpn_off.checked_sub(blob.base)?);
+                    }
+                    event.payload_len = payload;
+                    event.conn = Some(ConnInfo {
+                        flags: u32_at(data, 0)? as u32,
+                        family: *data.get(4)?,
+                        remote_port: u16_at(data, 40)?,
+                        local_port: u16_at(data, 42)?,
+                        sni,
+                        alpn,
+                    });
+                }
+                SEC_COUNTERS => {
+                    if s.offset < env.arena.end || s.count != 0 || s.len != COUNTERS_LEN {
+                        return None;
+                    }
+                    event.counters = Some(Counters {
+                        ip_window: u32_at(data, 0)? as u32,
+                        subnet_window: u32_at(data, 4)? as u32,
+                        ip_concurrent: u32_at(data, 8)? as u32,
+                        subnet_concurrent: u32_at(data, 12)? as u32,
+                        ban_strikes: u32_at(data, 16)? as u32,
+                        window_ms: u32_at(data, 20)? as u32,
+                    });
                 }
                 _ => {} // future IN section types, already checked structurally
             }
@@ -280,6 +377,25 @@ impl<'a> Event<'a> {
 
     pub fn state(&self) -> Option<&'a [u8]> {
         self.state
+    }
+
+    /// Connection metadata from section 4. Present only on pre-dial events and
+    /// only when the guest declares `CAP_CONN_INFO`.
+    pub fn conn(&self) -> Option<ConnInfo<'a>> {
+        self.conn
+    }
+
+    /// Kernel rate-limit snapshot from section 8. Present only on pre-dial
+    /// events and only when the guest declares `CAP_RATE_COUNTERS`.
+    pub fn counters(&self) -> Option<Counters> {
+        self.counters
+    }
+
+    /// Byte length of the payload blob without the appended SNI and ALPN views.
+    /// Equal to min(SNIOff, ALPNOff) over the views the host actually sent, or
+    /// the whole blob when there is no connection metadata.
+    pub fn payload_len(&self) -> usize {
+        self.payload_len
     }
 
     pub fn headers(&self) -> HeaderIndex<'a> {
@@ -638,6 +754,48 @@ mod tests {
             assert!(Event::parse(&raw).is_none());
         }
         assert!(Event::parse(&input()[..151]).is_none());
+    }
+
+    #[test]
+    fn reads_conn_and_counters() {
+        // blob(4) | conn(80) | counters(24), all outside a 4-byte arena.
+        let mut raw = [0u8; 184];
+        put_header(&mut raw, MAGIC_IN, 184, 3, 72, 4);
+        put_section(&mut raw, 0, SEC_BLOB, 72, 4, 0);
+        put_section(&mut raw, 1, SEC_CONN, 80, CONN_LEN, 0);
+        put_section(&mut raw, 2, SEC_COUNTERS, 160, COUNTERS_LEN, 0);
+        raw[72..76].copy_from_slice(b"exh2");
+        put32(&mut raw, 80, 3); // flags: SNI | ALPN
+        raw[84] = 4;
+        put16(&mut raw, 120, 1234);
+        put16(&mut raw, 122, 8080);
+        put32(&mut raw, 128, 72); // SNI offset
+        put32(&mut raw, 132, 2); // SNI length
+        put32(&mut raw, 136, 74); // ALPN offset
+        put32(&mut raw, 140, 2); // ALPN length
+        put32(&mut raw, 160, 7);
+        put32(&mut raw, 164, 9);
+        put32(&mut raw, 168, 1);
+        put32(&mut raw, 172, 2);
+        put32(&mut raw, 176, 5);
+        put32(&mut raw, 180, 60000);
+
+        let event = Event::parse(&raw).unwrap();
+        let conn = event.conn().unwrap();
+        assert!(conn.sni_present());
+        assert!(conn.alpn_present());
+        assert!(!conn.upstream_known());
+        assert_eq!(conn.family, 4);
+        assert_eq!(conn.sni, b"ex");
+        assert_eq!(conn.alpn, b"h2");
+        assert_eq!(conn.remote_port, 1234);
+        assert_eq!(event.payload_len(), 0);
+
+        let counters = event.counters().unwrap();
+        assert_eq!(counters.ip_window, 7);
+        assert_eq!(counters.subnet_window, 9);
+        assert_eq!(counters.ban_strikes, 5);
+        assert_eq!(counters.window_ms, 60000);
     }
 
     #[test]
