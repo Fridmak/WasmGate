@@ -496,9 +496,9 @@ const benchmarkSinkReply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
 // BenchmarkHeadersBody measures body relay throughput per data mode, body size
 // and body_policy. Without body_policy, once and headers inspect one prefix and
 // then splice, and stream invokes the event hook on every chunk. With
-// body_policy, headers frames the body through httpinspect.Exchange, the path
-// that P2c replaces; its rows are the cost reference for that change. Sub-benchmark
-// names are mode/size, or headers_<policy>/size.
+// body_policy, headers frames one exchange through the session package. The
+// rows are the cost reference for the session migration. Sub-benchmark names
+// are mode/size, or headers_<policy>/size.
 func BenchmarkHeadersBody(b *testing.B) {
 	for _, size := range benchBodySizes {
 		for _, mode := range []string{config.DataModeOnce, config.DataModeHeaders, config.DataModeStream} {

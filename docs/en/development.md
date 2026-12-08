@@ -19,7 +19,9 @@ internal/proxy/conn/    per-connection pipeline and dialing
 internal/proxy/server/  listener lifecycle and probes
 internal/proxy/backend/ pools, balancing, health and breakers
 internal/proxy/relay/  bidirectional relay and idle/splice paths
-internal/proxy/httpinspect/ HTTP/1 framing and body policy
+internal/proxy/framer/ HTTP/1 body framing and bounded units
+internal/proxy/session/ HTTP/1 head and body inspection
+internal/proxy/httpinspect/ bounded HTTP/1 request-head collection
 internal/plugin/abi4/engine/ ABI v4 runtime and hooks
 internal/plugin/abi4/envelope/ IN envelope and HTTP indexing
 internal/plugin/abi4/output/ OUT envelope

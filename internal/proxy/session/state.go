@@ -16,8 +16,9 @@ const (
 )
 
 // stateWithMutation bounds the state slot when a same-length replacement also
-// has to fit the default OUT window. The constant mirrors httpinspect: a
-// mutating event carries the replacement and the returned state together.
+// has to fit the default OUT window. The constant mirrors the one-exchange
+// headers path: a mutating event carries the replacement and the returned state
+// together.
 const stateWithMutation = abi4.DefaultOutCap - 2048 - 64
 
 // slotFactory allocates one state slot. It is a variable so the isolation test
