@@ -27,12 +27,13 @@ are invalid. Route and deny verdicts never apply OUT effects.
 | 0 | `CapBlob` | All events |
 | 1 | `CapHeaderIndex` | HTTP header phases |
 | 2 | `CapStartLine` | HTTP header phases |
-| 3 | `CapConnInfo` | Optional connection metadata; not emitted by the current proxy |
+| 3 | `CapConnInfo` | Connection metadata on pre-dial events |
 | 4 | `CapStateIn` | Accept state in IN |
 | 5 | `CapStateOut` | Produce next state in OUT |
 | 6 | `CapOpaque` | Opaque stream phase |
 | 7 | `CapMutation` | Produce a replacement in OUT; the listener must also opt in |
 | 8 | `CapLifecycle` | Lifecycle plan with at least one lifecycle hook |
+| 12 | `CapRateCounters` | Kernel rate-limit snapshot on pre-dial events |
 
 Body phases do not require state or mutation. With the default engine, reserve
 at least 44 KiB at `wg_buf_ptr` (first 40 KiB used for IN); an OUT-capable guest
@@ -82,6 +83,7 @@ header index is capped at 512 entries by the engine.
 | 4 | Connection info | Outside the arena, after it |
 | 5 | State | In the arena, after the blob in IN; optional in OUT |
 | 6 | Replacement | OUT arena only |
+| 8 | Counters | Outside the arena, after it |
 
 `count` is zero on known sections other than the header index. Each index
 entry is `name_off:u32, value_off:u32, name_len:u16, value_len:u16, aux:u32`;
@@ -92,6 +94,25 @@ bytes. Request fields are method, target, version; response fields at the
 same positions are reason phrase, three-digit status, version.
 
 Connection info is an optional [80-byte struct](../../internal/plugin/abi4/envelope/envelope.go)
-whose SNI and ALPN offsets, if nonempty, point into the blob. Unknown IN
-sections may be skipped after structural validation. Unknown OUT sections
-are rejected. OUT is copied to host memory before the instance is reused.
+emitted only on pre-dial events (`once` and request-header modes) and only to
+guests declaring bit 3. Its SNI and ALPN views point into the blob after the
+payload. SNI and ALPN are attacker-controlled bytes and must be treated as
+untrusted. In passthrough mode ALPN is the client's raw ALPN extension body: a
+two-byte list length followed by one-byte-length protocol entries. When the
+listener terminates TLS, ALPN is the single negotiated protocol instead.
+Because the views are appended after the payload, the Rust SDK's `payload_len()`
+returns the shorter of the two offsets and lets a guest that scans the blob skip
+the metadata. Flags: bit 0 SNI present, bit 1 ALPN present, bit 2 TLS
+terminated, bit 3 upstream address present. Pre-dial events always carry zero
+upstream fields and a clear bit 3.
+
+The counters section is an optional 24-byte struct outside the arena with six
+little-endian `u32` fields: `ip_window_count`, `subnet_window_count`,
+`ip_concurrent`, `subnet_concurrent`, `ban_strikes`, `window_ms`. It is sent
+only on pre-dial events and only to guests declaring bit 12. The values are a
+kernel snapshot taken after the rate limiter and the concurrency guard admitted
+the connection. The kernel checks run before the plugin, so a verdict can only
+be stricter than the configured limits; a zero component means that limiter is
+not configured. Unknown IN sections may be skipped after structural validation.
+Unknown OUT sections are rejected. OUT is copied to host memory before the
+instance is reused.
