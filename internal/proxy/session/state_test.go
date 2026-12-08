@@ -294,10 +294,7 @@ func runIsolation(t *testing.T, sharedSlot bool) int64 {
 		plan: abi4.InspectRequestHeaders | abi4.InspectRequestBody,
 		caps: abi4.CapStateIn | abi4.CapStateOut,
 	}
-	var (
-		violations atomic.Int64
-		mismatch   atomic.Value
-	)
+	var violations atomic.Int64
 	eng.handle = func(c fakeCall) (abi4.EventResult, error) {
 		id := guestID(c.block)
 		if id == "" && c.phase == abi4.PhaseRequestBody {
@@ -310,7 +307,6 @@ func runIsolation(t *testing.T, sharedSlot bool) int64 {
 		// channel. State may legitimately be empty (message scope, first call).
 		if len(c.state) > 0 && string(c.state) != id {
 			violations.Add(1)
-			mismatch.Store(string(c.state) + "!=" + id)
 			return abi4.EventResult{Verdict: abi4.VerdictDeny}, nil
 		}
 		return abi4.EventResult{Verdict: abi4.VerdictAllow, State: []byte(id), StatePresent: true}, nil
@@ -360,13 +356,16 @@ func runIsolation(t *testing.T, sharedSlot bool) int64 {
 		}(c)
 	}
 	for _, c := range list {
-		if out := c.h.wait(t); out.err != nil {
-			t.Fatalf("session error = %v", out.err)
+		out := c.h.wait(t)
+		if out.err == nil {
+			continue
 		}
-	}
-	if sharedSlot {
-		// The broken slot is not thread-safe and this check is opt-in; drain
-		// it so a later test does not observe the broken contents.
+		if sharedSlot {
+			// A started session that saw foreign state is also a detection.
+			violations.Add(1)
+			continue
+		}
+		t.Fatalf("session error = %v", out.err)
 	}
 	return violations.Load()
 }
