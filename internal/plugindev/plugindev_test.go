@@ -46,52 +46,52 @@ func TestRunReferenceGuests(t *testing.T) {
 		hasState  bool
 	}{
 		{
-			name: "ipguard allow", guest: "ipguard", fixture: "ipguard_allow.json",
+			name: "ipguard allow", guest: "ipguard", fixture: "allow.json",
 			want: 0,
 		},
 		{
-			name: "ipguard deny", guest: "ipguard", fixture: "ipguard_deny.json",
+			name: "ipguard deny", guest: "ipguard", fixture: "deny.json",
 			want: 1,
 		},
 		{
-			name: "http_guard allow with built headers", guest: "http_guard", fixture: "http_guard_allow.json",
+			name: "http_guard allow with built headers", guest: "http_guard", fixture: "allow.json",
 			want: 0,
 		},
 		{
-			name: "http_guard deny", guest: "http_guard", fixture: "http_guard_deny.json",
+			name: "http_guard deny", guest: "http_guard", fixture: "deny.json",
 			want: 1,
 		},
 		{
-			name: "http_body_guard request head", guest: "http_body_guard", fixture: "http_body_guard_request_head.json",
+			name: "http_body_guard request head", guest: "http_body_guard", fixture: "request_head.json",
 			want: 0,
 		},
 		{
-			name: "http_body_guard request body state", guest: "http_body_guard", fixture: "http_body_guard_request.json",
+			name: "http_body_guard request body state", guest: "http_body_guard", fixture: "request.json",
 			want: 0, state: "hello", hasState: true,
 		},
 		{
-			name: "http_body_guard request body clears state", guest: "http_body_guard", fixture: "http_body_guard_request_last.json",
+			name: "http_body_guard request body clears state", guest: "http_body_guard", fixture: "request_last.json",
 			want: 0, state: "", hasState: true,
 		},
 		{
-			name: "http_body_guard response head state", guest: "http_body_guard", fixture: "http_body_guard_response_head.json",
+			name: "http_body_guard response head state", guest: "http_body_guard", fixture: "response_head.json",
 			want: 0, state: "digits", hasState: true,
 		},
 		{
-			name: "http_body_guard response mutation", guest: "http_body_guard", fixture: "http_body_guard_response.json",
+			name: "http_body_guard response mutation", guest: "http_body_guard", fixture: "response.json",
 			want: 0, mutation: "abc***", hasMutate: true,
 		},
 		{
-			name: "stream_guard allow", guest: "stream_guard", fixture: "stream_guard_allow.json",
+			name: "stream_guard allow", guest: "stream_guard", fixture: "allow.json",
 			want: 0,
 		},
 		{
-			name: "stream_guard deny", guest: "stream_guard", fixture: "stream_guard_deny.json",
+			name: "stream_guard deny", guest: "stream_guard", fixture: "deny.json",
 			want: 1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fx := loadFixture(t, tc.fixture)
+			fx := loadFixture(t, filepath.Join(tc.guest, tc.fixture))
 			res, err := plugindev.Run(context.Background(), exampleWasm(t, tc.guest), fx)
 			if err != nil {
 				t.Fatalf("Run: %v", err)
@@ -125,7 +125,7 @@ func TestRunReferenceGuests(t *testing.T) {
 }
 
 func TestRunExpectMismatchNamesTheField(t *testing.T) {
-	fx := loadFixture(t, "ipguard_allow.json")
+	fx := loadFixture(t, "ipguard/allow.json")
 	wantDeny := plugindev.ExpectVerdict{Value: 1}
 	fx.Expect.Verdict = &wantDeny
 

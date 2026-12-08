@@ -140,6 +140,11 @@ before building the host index. `expect` compares the verdict and any listed
 mutation or state. `plugin test` prints `PASS` or `FAIL` per file and exits
 non-zero when any fixture fails.
 
+Keep one fixture directory per guest. The runner takes a single module and runs
+every file in the directory against it, so mixing guests in one directory
+produces load errors that read like fixture failures. The repository follows
+this layout: `internal/plugindev/testdata/<guest>/*.json`.
+
 `plugin run --json` and `plugin test --json` print machine-readable results.
 `plugin new` copies the embedded template and refuses to overwrite an existing
 directory. Rust and the `wasm32-unknown-unknown` target are needed only to
