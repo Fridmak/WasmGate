@@ -105,6 +105,48 @@ plugin:
   Глобальные переменные WASM не заменяют состояние соединения: инстансы
   переиспользуются.
 
+## Локальный прогон плагина
+
+`wasmgate plugin` выполняет один собранный модуль на JSON-фикстурах. Используется
+тот же `abi4.Engine`, что и в прокси: модуль компилируется, его экспорты и
+объявленные cap-биты проверяются, а результат читается через обычный
+OUT-конверт. Команда работает только локально: не открывает сокеты и не
+запускает listener.
+
+```bash
+wasmgate plugin run  --wasm plugins/examples/http_guard/http_guard.wasm \
+                     --fixture fixture.json
+wasmgate plugin test --wasm plugins/examples/ipguard/ipguard.wasm \
+                     --fixtures fixtures/
+wasmgate plugin new  my_guard --dir plugins
+```
+
+Фикстура задаёт фазу и блок события в base64:
+
+```json
+{
+  "name": "allow-get",
+  "phase": "request_headers",
+  "block": "R0VUIC8gSFRUUC8xLjENCg==",
+  "headers": ["Host: example.test"],
+  "expect": {"verdict": "allow"}
+}
+```
+
+`phase` обязательна и принимает значения `lifecycle`, `request_headers`,
+`request_body`, `response_headers`, `response_body` или `opaque`. Поля
+`flags`, `state`, `conn` и `counters` опциональны. Если задан `headers`,
+`block` может быть пустым или содержать только стартовую строку; строки
+заголовков добавляются до построения host-индекса. `expect` сравнивает вердикт
+и указанные mutation/state. `plugin test` печатает `PASS` или `FAIL` по каждому
+файлу и завершается с ненулевым кодом, если хотя бы одна фикстура не прошла.
+
+`plugin run --json` и `plugin test --json` печатают машиночитаемый результат.
+`plugin new` копирует встроенный шаблон и отказывается перезаписывать
+существующий каталог. Rust и target `wasm32-unknown-unknown` нужны только для
+сборки `.wasm`, а не для запуска инструмента. В README шаблона указано, что его
+сборка в окружении, где он создан, не проверялась.
+
 ## Песочница и миграция
 
 У гостя нет WASI, доступа к сокетам, файлам, часам и генератору случайных чисел.

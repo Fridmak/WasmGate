@@ -104,6 +104,48 @@ keeps its socket open. Headers are not rewritten to advertise the close.
   after a valid allowed result. Do not use persisted Wasm globals as session
   state: pooled instances can be reused across connections.
 
+## Run a plugin locally
+
+`wasmgate plugin` executes one compiled module against JSON fixtures. It uses
+the same `abi4.Engine` as the proxy: the module is compiled, its exports and
+declared capability bits are validated, and the result is read through the
+normal OUT envelope. The command is local only; it opens no sockets and does
+not start a listener.
+
+```bash
+wasmgate plugin run  --wasm plugins/examples/http_guard/http_guard.wasm \
+                     --fixture fixture.json
+wasmgate plugin test --wasm plugins/examples/ipguard/ipguard.wasm \
+                     --fixtures fixtures/
+wasmgate plugin new  my_guard --dir plugins
+```
+
+A fixture names the phase and carries the event block as base64:
+
+```json
+{
+  "name": "allow-get",
+  "phase": "request_headers",
+  "block": "R0VUIC8gSFRUUC8xLjENCg==",
+  "headers": ["Host: example.test"],
+  "expect": {"verdict": "allow"}
+}
+```
+
+`phase` is required and is one of `lifecycle`, `request_headers`,
+`request_body`, `response_headers`, `response_body` or `opaque`. `flags`,
+`state`, `conn` and `counters` are optional. When `headers` is present, `block`
+may be empty or hold only the start line; the runner appends the header lines
+before building the host index. `expect` compares the verdict and any listed
+mutation or state. `plugin test` prints `PASS` or `FAIL` per file and exits
+non-zero when any fixture fails.
+
+`plugin run --json` and `plugin test --json` print machine-readable results.
+`plugin new` copies the embedded template and refuses to overwrite an existing
+directory. Rust and the `wasm32-unknown-unknown` target are needed only to
+build the `.wasm`, not to run the tool. The template README states that its
+build was not verified in the environment that generated it.
+
 ## Sandbox and migration
 
 The guests have no WASI, sockets, filesystem, clocks, or randomness. The
