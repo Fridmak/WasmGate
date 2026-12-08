@@ -2,10 +2,16 @@ package conn
 
 import (
 	"bytes"
+	"crypto/tls"
 	"net"
 	"testing"
+	"time"
 
+	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/plugin/abi4/envelope"
+	pruntime "wasmgate/internal/proxy/runtime"
+	"wasmgate/internal/ratelimit"
+	"wasmgate/internal/tlspeek"
 )
 
 // addrConn overrides the addresses of an in-memory pipe so ConnInfo fields can
@@ -159,5 +165,122 @@ func TestConnInfoOffsetsLieInsideTheEventBlob(t *testing.T) {
 	}
 	if _, err := envelope.Write(dst, envelope.Event{Block: block[:len(block)-1], Conn: &info}); err == nil {
 		t.Fatal("Write accepted an SNI/ALPN view that leaves the blob")
+	}
+}
+
+func TestRateCountersMatchTheLimiter(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	ip := net.ParseIP("192.0.2.10")
+	limiter := ratelimit.NewWithOptions(ratelimit.Options{Max: 4, SubnetMax: 8, Window: time.Minute})
+	for i := 0; i < 2; i++ {
+		if !limiter.Allow(ip, now) {
+			t.Fatalf("connection %d refused", i+1)
+		}
+	}
+	guard := ratelimit.NewGuard(4, 8, 0, 0)
+	if !guard.Acquire(ip) {
+		t.Fatal("guard refused the first connection")
+	}
+	defer guard.Release(ip)
+
+	got := rateCounters(pruntime.ResolvedListener{RateLimiter: limiter, ConnGuard: guard}, ip, now)
+	want := abi4.Counters{
+		IPWindow:         uint32(limiter.Count(ip, now)),
+		SubnetWindow:     uint32(limiter.SubnetCount(ip, now)),
+		IPConcurrent:     uint32(guard.Concurrent(ip)),
+		SubnetConcurrent: uint32(guard.SubnetConcurrent(ip)),
+		BanStrikes:       uint32(limiter.BanStrikes(ip)),
+		WindowMillis:     60000,
+	}
+	if got != want {
+		t.Fatalf("rateCounters = %+v, want %+v", got, want)
+	}
+	if got.IPWindow != 2 || got.SubnetWindow != 2 || got.IPConcurrent != 1 {
+		t.Fatalf("counter values = %+v", got)
+	}
+}
+
+func TestRateCountersWithoutLimits(t *testing.T) {
+	got := rateCounters(pruntime.ResolvedListener{}, net.ParseIP("192.0.2.10"), time.Now())
+	if got != (abi4.Counters{}) {
+		t.Fatalf("rateCounters without limits = %+v, want zeroes", got)
+	}
+}
+
+func TestPreDialMetaAppendsConnPayload(t *testing.T) {
+	client := tcpConn(t, "127.0.0.1:8080", "192.0.2.7:54321")
+	base := []byte("hello")
+	counters := &abi4.Counters{IPWindow: 3}
+
+	meta := preDialMeta(client, base, []byte("api.example.com"), nil, counters, false, true)
+	if meta.Conn == nil || meta.Counters != counters {
+		t.Fatalf("meta = %+v", meta)
+	}
+	if got, want := meta.Payload, []byte("api.example.com"); !bytes.Equal(got, want) {
+		t.Fatalf("payload = %q, want %q", got, want)
+	}
+	block := meta.Block(base)
+	if !bytes.Equal(block[:len(base)], base) || len(block) != len(base)+len(meta.Payload) {
+		t.Fatalf("block = %q", block)
+	}
+
+	withoutConn := preDialMeta(client, base, []byte("api.example.com"), nil, counters, false, false)
+	if withoutConn.Conn != nil || len(withoutConn.Payload) != 0 {
+		t.Fatalf("ConnInfo built without the capability: %+v", withoutConn)
+	}
+}
+
+func TestPreDialMetaCopiesRealClientHelloBeforeDrain(t *testing.T) {
+	client, peer := net.Pipe()
+	defer client.Close()
+	defer peer.Close()
+
+	go func() {
+		conn := tls.Client(client, &tls.Config{
+			ServerName:         "api.example.com",
+			NextProtos:         []string{"h2", "http/1.1"},
+			InsecureSkipVerify: true, //nolint:gosec // test fixture
+		})
+		_ = conn.SetDeadline(time.Now().Add(time.Second))
+		_ = conn.Handshake()
+	}()
+
+	_, wrapped, err := tlspeek.Peek(peer, time.Second)
+	if err != nil {
+		t.Fatalf("Peek: %v", err)
+	}
+	pc, ok := wrapped.(*tlspeek.Conn)
+	if !ok {
+		t.Fatal("Peek did not return a buffered connection")
+	}
+	raw := pc.Bytes()
+	sni, ok := tlspeek.ParseClientHelloSNI(raw)
+	if !ok {
+		t.Fatal("client hello carries no SNI")
+	}
+	alpn, ok := tlspeek.ParseClientHelloALPN(raw)
+	if !ok {
+		t.Fatal("client hello carries no ALPN offer")
+	}
+
+	base := []byte("HEAD")
+	meta := preDialMeta(pc, base, sni, alpn, nil, false, true)
+
+	// Simulate DrainTo returning the peek buffer to the pool and the next
+	// connection overwriting it.
+	clear(raw)
+
+	block := meta.Block(base)
+	if meta.Conn == nil {
+		t.Fatal("ConnInfo is missing")
+	}
+	gotSNI := block[meta.Conn.SNIOff : meta.Conn.SNIOff+meta.Conn.SNILen]
+	if string(gotSNI) != "api.example.com" {
+		t.Fatalf("SNI = %q after buffer reuse", gotSNI)
+	}
+	wantALPN := []byte{0x00, 0x0c, 0x02, 'h', '2', 0x08, 'h', 't', 't', 'p', '/', '1', '.', '1'}
+	gotALPN := block[meta.Conn.ALPNOff : meta.Conn.ALPNOff+meta.Conn.ALPNLen]
+	if !bytes.Equal(gotALPN, wantALPN) {
+		t.Fatalf("ALPN = %x, want %x", gotALPN, wantALPN)
 	}
 }

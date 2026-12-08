@@ -35,6 +35,7 @@ type Exchange struct {
 	engine         *abi4.Engine
 	connID         uint64
 	headRequest    bool
+	preDial        abi4.PreDialMeta
 	request        bodyFlow
 	response       bodyFlow
 	maxHeader      int
@@ -81,6 +82,14 @@ func NewExchange(engine *abi4.Engine, connID uint64, pc config.PluginConfig, rep
 		request:  newBodyFlow(engine, connID, abi4.PhaseRequestBody, replace, metrics),
 		response: newBodyFlow(engine, connID, abi4.PhaseResponseBody, replace, metrics),
 	}
+}
+
+// SetPreDialMeta attaches connection metadata to the request-header event that
+// PrepareRequest emits. The payload is appended only to that event's blob, not
+// to the head used for framing, so callers must set it before PrepareRequest.
+// Response events never carry it.
+func (x *Exchange) SetPreDialMeta(meta abi4.PreDialMeta) {
+	x.preDial = meta
 }
 
 // contentLength reads framing from the same validated header index used by
@@ -133,7 +142,7 @@ func (x *Exchange) PrepareRequest(ctx context.Context, head, body []byte) (abi4.
 	if x.request.left > x.maxBody {
 		return abi4.VerdictDeny, fmt.Errorf("%w: request content-length %d", errBodyTooLarge, x.request.left)
 	}
-	v, err := x.inspectHeaders(ctx, abi4.PhaseRequestHeaders, head, index[:n], &line, x.request.state)
+	v, err := x.inspectHeaders(ctx, abi4.PhaseRequestHeaders, head, index[:n], &line, x.request.state, x.preDial)
 	if err != nil || v == abi4.VerdictDeny {
 		return v, err
 	}
@@ -172,7 +181,7 @@ func (x *Exchange) PrepareResponse(ctx context.Context, head []byte) error {
 	if !x.engine.Plan().Has(abi4.PhaseResponseHeaders) {
 		return nil
 	}
-	v, err := x.inspectHeaders(ctx, abi4.PhaseResponseHeaders, head, index[:n], &line, x.response.state)
+	v, err := x.inspectHeaders(ctx, abi4.PhaseResponseHeaders, head, index[:n], &line, x.response.state, abi4.PreDialMeta{})
 	if err != nil {
 		return err
 	}
@@ -182,9 +191,10 @@ func (x *Exchange) PrepareResponse(ctx context.Context, head []byte) error {
 	return nil
 }
 
-func (x *Exchange) inspectHeaders(ctx context.Context, phase abi4.Phase, block []byte, index []abi4.Ent, line *abi4.StartLine, slot *abi4.StateSlot) (abi4.Verdict, error) {
+func (x *Exchange) inspectHeaders(ctx context.Context, phase abi4.Phase, block []byte, index []abi4.Ent, line *abi4.StartLine, slot *abi4.StateSlot, meta abi4.PreDialMeta) (abi4.Verdict, error) {
 	r, err := x.engine.OnEventResult(ctx, x.connID, phase, abi4.FlagFirst|abi4.FlagLast,
-		abi4.Event{Block: block, Index: index, Start: line, State: slot.Bytes()})
+		abi4.Event{Block: meta.Block(block), Index: index, Start: line, State: slot.Bytes(),
+			Conn: meta.Conn, Counters: meta.Counters})
 	if err != nil {
 		x.metrics.PluginDiscard()
 		return abi4.VerdictDeny, err

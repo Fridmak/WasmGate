@@ -3,8 +3,11 @@ package conn
 import (
 	"net"
 	"strconv"
+	"time"
 
+	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/plugin/abi4/envelope"
+	pruntime "wasmgate/internal/proxy/runtime"
 )
 
 // ConnInfo flag bits defined by ABI v4 section 4.
@@ -73,6 +76,55 @@ func buildConnInfo(client, server net.Conn, base, sni, alpn []byte, tlsTerminate
 	}
 	info.Flags = flags
 	return info, payload
+}
+
+// preDialMode reports whether the resolved pipeline dispatches an event before
+// the upstream dial. Stream chunks are post-dial and must not allocate metadata.
+func preDialMode(mode pruntime.PluginMode) bool {
+	return mode == pruntime.PluginHeaders || mode == pruntime.PluginOnce
+}
+
+// preDialMeta assembles the optional metadata for the first pre-dial event.
+// base is the event block before the SNI/ALPN payload; counters is nil unless
+// the guest declared CapRateCounters. withConn gates ConnInfo so the copy of
+// the peeked bytes happens only for guests that can receive it.
+func preDialMeta(client net.Conn, base, sni, alpn []byte, counters *abi4.Counters, tlsTerminated, withConn bool) abi4.PreDialMeta {
+	var meta abi4.PreDialMeta
+	if withConn {
+		info, payload := buildConnInfo(client, nil, base, sni, alpn, tlsTerminated, false)
+		meta.Conn = &info
+		meta.Payload = payload
+	}
+	meta.Counters = counters
+	return meta
+}
+
+// rateCounters snapshots the limiter and guard after the kernel admitted the
+// connection. A nil component contributes zeroes.
+func rateCounters(rl pruntime.ResolvedListener, ip net.IP, now time.Time) abi4.Counters {
+	var c abi4.Counters
+	if rl.RateLimiter != nil {
+		c.IPWindow = counterUint32(rl.RateLimiter.Count(ip, now))
+		c.SubnetWindow = counterUint32(rl.RateLimiter.SubnetCount(ip, now))
+		c.BanStrikes = counterUint32(rl.RateLimiter.BanStrikes(ip))
+		c.WindowMillis = counterUint32(int(rl.RateLimiter.Window() / time.Millisecond))
+	}
+	if rl.ConnGuard != nil {
+		c.IPConcurrent = counterUint32(rl.ConnGuard.Concurrent(ip))
+		c.SubnetConcurrent = counterUint32(rl.ConnGuard.SubnetConcurrent(ip))
+	}
+	return c
+}
+
+// counterUint32 clamps a host counter to the wire field.
+func counterUint32(n int) uint32 {
+	if n <= 0 {
+		return 0
+	}
+	if int64(n) > 1<<32-1 {
+		return 1<<32 - 1
+	}
+	return uint32(n) // #nosec G115 -- bounded above by 1<<32-1
 }
 
 // endpointAddr splits a net.Addr into an IP and a port. Addresses that do not
