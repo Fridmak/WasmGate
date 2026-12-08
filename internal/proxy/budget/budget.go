@@ -193,8 +193,9 @@ func (l *Listener) refill(cfg *listenerConfig, nowNano int64) {
 }
 
 // Allow reports whether the listener budget has a positive token balance at
-// now. It does not consume tokens; Charge debits the measured guest time after
-// the call. An unlimited or nil listener always allows.
+// now. It does not consume tokens: Charge debits the measured guest time after
+// the call, so concurrent calls can all pass before their charges land. An
+// unlimited or nil listener always allows.
 func (l *Listener) Allow(now time.Time) bool {
 	cfg, ok := l.enabled()
 	if !ok {
@@ -229,9 +230,9 @@ func (l *Listener) Charge(now time.Time, d time.Duration) {
 }
 
 // Engine decorates an abi4.Engine with the connection and listener budgets.
-// It keeps the abi4.Engine method set (Plan, Caps, Retain, Release, and the
-// typed event entry points), so a *abi4.Engine can be replaced by this type
-// wherever the host dispatches events.
+// It exposes the abi4.Engine method set (Plan, Caps, Retain, Release, and the
+// typed event entry points), so it satisfies the Plan/Caps/OnEventResult
+// engine shape used by the HTTP exchange and by the planned session layer.
 //
 // Every on_event entry point is overridden, not merely the embedded
 // OnEventResult: the embedded adapter methods call the inner engine directly
