@@ -130,6 +130,9 @@ const (
 	CapMutation
 	// CapLifecycle declares the L4 lifecycle exports used by InspectLifecycle.
 	CapLifecycle
+	// CapRateCounters enables IN section 8, the pre-dial rate-limiter snapshot.
+	// Bit 12 keeps 9-11 free for the spans, header-ops and overlap capabilities.
+	CapRateCounters Caps = 1 << 12
 )
 
 // Has reports whether all bits in need are present.

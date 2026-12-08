@@ -18,6 +18,7 @@ const (
 	SectionConnInfo  = 4
 	SectionState     = 5
 	SectionMutation  = 6
+	SectionCounters  = 8
 )
 
 type SectionView struct {

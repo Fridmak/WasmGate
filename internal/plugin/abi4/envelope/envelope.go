@@ -14,6 +14,7 @@ import (
 //	arena                blob and state payloads
 //	start line (24)      optional
 //	conn info (80)       optional
+//	counters (24)        optional
 //	header index (n*16)  optional
 //
 // SNI and ALPN are views into the blob; they are not separate arena payloads.
@@ -23,6 +24,7 @@ import (
 const (
 	startLineLen = 24
 	connInfoLen  = 80
+	countersLen  = 24
 	entLen       = 16
 )
 
@@ -40,6 +42,7 @@ const (
 	secStart    = wire.SectionStartLine
 	secConn     = wire.SectionConnInfo
 	secState    = wire.SectionState
+	secCounters = wire.SectionCounters
 )
 
 const magicIn uint32 = 0x57473445 // "WG4E" little-endian
@@ -68,6 +71,7 @@ type Layout struct {
 	StateOff           int
 	ArenaLen, Total    int
 	StartOff, ConnOff  int
+	CountersOff        int
 	IndexOff           int
 	BlobLen, StateLen  int
 }
@@ -76,7 +80,7 @@ func align4(n int) int { return (n + 3) &^ 3 }
 func align8(n int) int { return (n + 7) &^ 7 }
 
 // planLayout is the single source of truth for the arena and for total_len.
-func planLayout(n, blobLen, stateLen int, withStart, withConn, withState bool) (Layout, error) {
+func planLayout(n, blobLen, stateLen int, withStart, withConn, withState, withCounters bool) (Layout, error) {
 	if n < 0 || blobLen < 0 || stateLen < 0 || n > wire.MaxEntries {
 		return Layout{}, errBadCount
 	}
@@ -97,6 +101,9 @@ func planLayout(n, blobLen, stateLen int, withStart, withConn, withState bool) (
 	if withState {
 		l.Sections++
 	}
+	if withCounters {
+		l.Sections++
+	}
 	if l.Sections > maxSections {
 		return Layout{}, errBadCount
 	}
@@ -113,6 +120,10 @@ func planLayout(n, blobLen, stateLen int, withStart, withConn, withState bool) (
 		l.ConnOff = p
 		p += connInfoLen
 	}
+	if withCounters {
+		l.CountersOff = p
+		p += countersLen
+	}
 	l.IndexOff = p
 	l.Total = align8(l.IndexOff + n*entLen)
 	if l.Total < 0 || uint64(l.Total) > wire.MaxU32 {
@@ -122,13 +133,15 @@ func planLayout(n, blobLen, stateLen int, withStart, withConn, withState bool) (
 }
 
 // Event is one IN envelope. Offsets in Index, Start and Conn are relative to
-// Block; Write rebases them into the window. A nil State omits the section.
+// Block; Write rebases them into the window. A nil State or Counters omits the
+// corresponding section.
 type Event struct {
-	Block []byte
-	Index []Ent
-	Start *StartLine
-	Conn  *ConnInfo
-	State []byte
+	Block    []byte
+	Index    []Ent
+	Start    *StartLine
+	Conn     *ConnInfo
+	State    []byte
+	Counters *Counters
 }
 
 // Write builds one envelope into dst (the guest IN window).
@@ -137,11 +150,11 @@ type Event struct {
 // first store, so on error dst is untouched. This is important: a failed event
 // must never leave a partially written envelope in a pooled instance.
 func Write(dst []byte, ev Event) (int, error) {
-	block, idx, start, conn, state := ev.Block, ev.Index, ev.Start, ev.Conn, ev.State
+	block, idx, start, conn, state, counters := ev.Block, ev.Index, ev.Start, ev.Conn, ev.State, ev.Counters
 	if err := validateEvent(block, idx, start, conn); err != nil {
 		return 0, err
 	}
-	l, err := planLayout(len(idx), len(block), len(state), start != nil, conn != nil, state != nil)
+	l, err := planLayout(len(idx), len(block), len(state), start != nil, conn != nil, state != nil, counters != nil)
 	if err != nil {
 		return 0, err
 	}
@@ -181,6 +194,9 @@ func Write(dst []byte, ev Event) (int, error) {
 	if state != nil {
 		putSection(wire.SectionState, l.StateOff, len(state), 0)
 	}
+	if counters != nil {
+		putSection(wire.SectionCounters, l.CountersOff, countersLen, 0)
+	}
 
 	// Fixed structs.
 	if start != nil {
@@ -207,6 +223,15 @@ func Write(dst []byte, ev Event) (int, error) {
 		le.PutUint32(w[56:], uint32(l.ArenaOff)+conn.ALPNOff) // #nosec G115 -- layout total is bounded by wire.MaxU32
 		le.PutUint32(w[60:], conn.ALPNLen)
 		copy(w[64:80], conn.UpstreamIP[:])
+	}
+	if counters != nil {
+		w := dst[l.CountersOff:]
+		le.PutUint32(w[0:], counters.IPWindow)
+		le.PutUint32(w[4:], counters.SubnetWindow)
+		le.PutUint32(w[8:], counters.IPConcurrent)
+		le.PutUint32(w[12:], counters.SubnetConcurrent)
+		le.PutUint32(w[16:], counters.BanStrikes)
+		le.PutUint32(w[20:], counters.WindowMillis)
 	}
 
 	// Index: rebase once, no per-entry branches.
@@ -300,6 +325,19 @@ type ConnInfo struct {
 	UpstreamIP   [16]byte
 }
 
+// Counters is a read-only kernel snapshot of the rate limiter and concurrency
+// guard for one client. It is emitted only on pre-dial events and only to
+// guests declaring CapRateCounters. WindowMillis is the configured sliding
+// window in milliseconds.
+type Counters struct {
+	IPWindow         uint32
+	SubnetWindow     uint32
+	IPConcurrent     uint32
+	SubnetConcurrent uint32
+	BanStrikes       uint32
+	WindowMillis     uint32
+}
+
 // Parsed is a validated, zero-copy view of an IN envelope.
 type Parsed struct {
 	Total      int
@@ -308,5 +346,6 @@ type Parsed struct {
 	Index      []Ent
 	Start      *StartLine
 	Conn       *ConnInfo
+	Counters   *Counters
 	SectionIDs []int
 }

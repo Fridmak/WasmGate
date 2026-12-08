@@ -489,3 +489,41 @@ func FuzzParse(f *testing.F) {
 		_, _ = Parse(win)
 	})
 }
+
+func TestWriteParseCounters(t *testing.T) {
+	ev := Event{
+		Block: []byte("abc"),
+		Counters: &Counters{
+			IPWindow: 3, SubnetWindow: 9, IPConcurrent: 1,
+			SubnetConcurrent: 2, BanStrikes: 4, WindowMillis: 60000,
+		},
+	}
+	env := mustWrite(t, ev)
+	parsed, err := Parse(env)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if parsed.Counters == nil || *parsed.Counters != *ev.Counters {
+		t.Fatalf("counters = %+v, want %+v", parsed.Counters, ev.Counters)
+	}
+	if off := sectionOffset(t, env, secCounters); uint64(off) < uint64(binary.LittleEndian.Uint32(env[16:]))+uint64(binary.LittleEndian.Uint32(env[20:])) {
+		t.Fatalf("counters section offset = %d, want it outside the arena", off)
+	}
+}
+
+func TestParseRejectsMalformedCounters(t *testing.T) {
+	env := mustWrite(t, Event{Block: []byte("abc"), Counters: &Counters{IPWindow: 1}})
+	table := sectionTableOffset(t, env, secCounters)
+
+	short := append([]byte(nil), env...)
+	binary.LittleEndian.PutUint32(short[table+8:], countersLen-4)
+	if _, err := Parse(short); err == nil {
+		t.Fatal("short counters section accepted")
+	}
+
+	insideArena := append([]byte(nil), env...)
+	binary.LittleEndian.PutUint32(insideArena[table+4:], 32)
+	if _, err := Parse(insideArena); err == nil {
+		t.Fatal("counters section inside the arena accepted")
+	}
+}

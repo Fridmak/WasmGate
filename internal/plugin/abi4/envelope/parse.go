@@ -79,6 +79,19 @@ func Parse(win []byte) (*Parsed, error) {
 				return nil, errCorrupt
 			}
 			p.Conn = c
+		case wire.SectionCounters:
+			if s.Count != 0 || s.Size != countersLen || s.Off < table.ArenaEnd {
+				return nil, errCorrupt
+			}
+			w := s.Bytes(win)
+			p.Counters = &Counters{
+				IPWindow:         le.Uint32(w[0:]),
+				SubnetWindow:     le.Uint32(w[4:]),
+				IPConcurrent:     le.Uint32(w[8:]),
+				SubnetConcurrent: le.Uint32(w[12:]),
+				BanStrikes:       le.Uint32(w[16:]),
+				WindowMillis:     le.Uint32(w[20:]),
+			}
 		default:
 			// Unknown sections are skipped by design (forward compatibility).
 		}

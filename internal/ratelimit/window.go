@@ -197,6 +197,61 @@ func (l *Limiter) Window() time.Duration { return l.window }
 // A changed prefix requires a new Limiter because it changes the key layout.
 func (l *Limiter) Prefixes() (host, subnet int) { return l.ipv6HostPrefix, l.ipv6SubnetPrefix }
 
+// Count returns how many connections from ip the limiter has counted in the
+// window ending at now. The value is a read-only snapshot: it takes no slot,
+// advances no slot, and leaves ban state untouched. It therefore equals the
+// total that Allow maintains, but does not include a connection that has not
+// been admitted yet. An unknown ip returns 0.
+//
+// Count is safe for concurrent use and may run alongside Allow; it takes the
+// same per-shard lock.
+func (l *Limiter) Count(ip net.IP, now time.Time) int {
+	return l.countKey(keyOf(ip, l.ipv6HostPrefix), false, now)
+}
+
+// SubnetCount returns the per-subnet counterpart of Count for ip's configured
+// subnet prefix. It is a read-only snapshot with the same concurrency rules.
+func (l *Limiter) SubnetCount(ip net.IP, now time.Time) int {
+	return l.countKey(subnetKeyOf(keyOf(ip, l.ipv6HostPrefix), l.ipv6SubnetPrefix), true, now)
+}
+
+// BanStrikes returns the consecutive-violation counter for ip, which drives the
+// exponential backoff of the next ban. It is a read-only snapshot and does not
+// reset an expired ban; Allow performs that reset lazily.
+func (l *Limiter) BanStrikes(ip net.IP) int {
+	k := keyOf(ip, l.ipv6HostPrefix)
+	sh := &l.shards[shardOf(k)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if w := sh.host[k]; w != nil {
+		return int(w.strikes)
+	}
+	return 0
+}
+
+// countKey sums the live slots of one host or subnet window without mutating it.
+func (l *Limiter) countKey(k key, subnet bool, now time.Time) int {
+	e := now.UnixNano() / l.bucket
+	sh := &l.shards[shardOf(k)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	keys := sh.host
+	if subnet {
+		keys = sh.subnet
+	}
+	w := keys[k]
+	if w == nil {
+		return 0
+	}
+	total := 0
+	for i := range w.slots {
+		if w.slots[i].epoch > e-slotCount {
+			total += int(w.slots[i].n)
+		}
+	}
+	return total
+}
+
 // Allow records one connection from ip at time now and reports whether the IP
 // (and its subnet, when configured) is within the limit.
 //

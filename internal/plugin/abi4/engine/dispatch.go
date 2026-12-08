@@ -64,6 +64,10 @@ func (e *Engine) OnEventResult(ctx context.Context, connID uint64, phase Phase, 
 	if ev.State != nil && !e.caps.Has(CapStateIn) {
 		return deny(errors.New("abi4: input state requires CapStateIn"))
 	}
+	// Pre-dial metadata is advisory: a guest that did not declare the matching
+	// capability never receives the section. Dropping instead of denying keeps
+	// older guests working when the listener gained new metadata.
+	e.dropUndeclared(&ev)
 	inst, err := e.borrow(ctx)
 	if err != nil {
 		return deny(err)
@@ -141,6 +145,18 @@ func (e *Engine) OnEventResult(ctx context.Context, connID uint64, phase Phase, 
 	}
 	e.release(inst)
 	return result, nil
+}
+
+// dropUndeclared clears pre-dial metadata that the guest did not opt into.
+// ConnInfo and counters are advisory sections, so a missing capability drops
+// them instead of denying an event that the guest can still process.
+func (e *Engine) dropUndeclared(ev *Event) {
+	if ev.Conn != nil && !e.caps.Has(CapConnInfo) {
+		ev.Conn = nil
+	}
+	if ev.Counters != nil && !e.caps.Has(CapRateCounters) {
+		ev.Counters = nil
+	}
 }
 
 // OnRequestBody dispatches an opt-in request-body event and returns validated

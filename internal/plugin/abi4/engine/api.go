@@ -20,6 +20,7 @@ type (
 	Ent       = envelope.Ent
 	StartLine = envelope.StartLine
 	ConnInfo  = envelope.ConnInfo
+	Counters  = envelope.Counters
 	Parsed    = envelope.Parsed
 	Layout    = envelope.Layout
 	Output    = output.Output
@@ -55,6 +56,8 @@ const (
 	CapOpaque      = plan.CapOpaque
 	CapMutation    = plan.CapMutation
 	CapLifecycle   = plan.CapLifecycle
+
+	CapRateCounters = plan.CapRateCounters
 
 	VerdictAllow = plan.VerdictAllow
 	VerdictDeny  = plan.VerdictDeny

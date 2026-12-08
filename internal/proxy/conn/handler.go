@@ -93,8 +93,19 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		peerIP, peerPort = clientEndpoint(client)
 	}
 
+	var caps abi4.Caps
+	if rl.PluginV4 != nil {
+		caps = rl.PluginV4.Caps()
+	}
+	// ConnInfo and counters are pre-dial metadata: only once and headers modes
+	// dispatch an event before the dial. Stream chunks are post-dial.
+	preDial := rl.PluginV4 != nil && preDialMode(rl.Pipeline.Mode)
+	wantConnInfo := preDial && caps.Has(abi4.CapConnInfo)
+	wantCounters := preDial && caps.Has(abi4.CapRateCounters)
+	now := time.Now()
+
 	if rl.RateLimiter != nil {
-		if !rl.RateLimiter.Allow(peerIP, time.Now()) {
+		if !rl.RateLimiter.Allow(peerIP, now) {
 			p.metrics.RejectRate()
 			if ok, dropped := p.sampler.Allow("rate:" + listenerName); ok {
 				p.log.Warn("per-IP connection rate exceeded",
@@ -120,6 +131,15 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			return
 		}
 		defer rl.ConnGuard.Release(peerIP)
+	}
+
+	// The snapshot is taken after the kernel admitted this connection, so a
+	// guest sees the post-increment window and concurrency values. The kernel
+	// limit checks above have already run and cannot be raised by a verdict.
+	var counterSnapshot *abi4.Counters
+	if wantCounters {
+		c := rateCounters(rl, peerIP, now)
+		counterSnapshot = &c
 	}
 
 	var connID uint64
@@ -183,6 +203,7 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		defer stop()
 	}
 
+	var sniBytes, alpnBytes []byte
 	if rl.TLSConfig != nil {
 		tlsConn := tls.Server(client, rl.TLSConfig)
 		hsTimeout := rl.Cfg.TLS.HandshakeTimeout
@@ -197,10 +218,17 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			return
 		}
 		client = tlsConn
+		if wantConnInfo {
+			// NegotiatedProtocol is the single protocol this listener chose;
+			// in passthrough mode the guest instead sees the client's offer.
+			state := tlsConn.ConnectionState()
+			sniBytes = []byte(state.ServerName)
+			alpnBytes = []byte(state.NegotiatedProtocol)
+		}
 	}
 
 	targetPool := rl.Pool
-	if len(rl.SNIRoutes) > 0 && rl.TLSConfig == nil {
+	if rl.TLSConfig == nil && (len(rl.SNIRoutes) > 0 || wantConnInfo) {
 		sni, wrapped, err := tlspeek.Peek(client, rl.Cfg.DialTimeout)
 		if err != nil {
 			return
@@ -209,6 +237,19 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		if sni != "" {
 			if matched, ok := tlspeek.MatchRoute(rl.SNIRoutes, sni); ok && matched != nil {
 				targetPool = matched
+			}
+		}
+		if wantConnInfo {
+			// These views alias the peek buffer; preDialMeta copies them into
+			// the event payload before DrainTo releases that buffer.
+			if pc, ok := wrapped.(*tlspeek.Conn); ok {
+				raw := pc.Bytes()
+				if host, ok := tlspeek.ParseClientHelloSNI(raw); ok {
+					sniBytes = host
+				}
+				if proto, ok := tlspeek.ParseClientHelloALPN(raw); ok {
+					alpnBytes = proto
+				}
 			}
 		}
 	}
@@ -243,11 +284,13 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 				return
 			}
 			var verdict abi4.Verdict
+			meta := preDialMeta(client, headers, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
 			if rl.Pipeline.Body {
 				exchange = httpinspect.NewExchange(plugin, connID, rl.Cfg.Plugin, rl.Pipeline.ReplaceBody, p.metrics)
+				exchange.SetPreDialMeta(meta)
 				verdict, err = exchange.PrepareRequest(connCtx, headers, prefix[len(headers):])
 			} else {
-				verdict, err = plugin.OnRequestHeaders(connCtx, connID, headers)
+				verdict, err = plugin.OnRequestHeadersMeta(connCtx, connID, headers, meta)
 				if err != nil {
 					p.metrics.PluginDiscard()
 				}
@@ -277,7 +320,8 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 				return
 			}
 			client = wrapped
-			verdict, err := plugin.OnOpaqueFirst(connCtx, connID, chunk)
+			meta := preDialMeta(client, chunk, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
+			verdict, err := plugin.OnOpaqueFirstMeta(connCtx, connID, chunk, meta)
 			if err != nil {
 				p.metrics.PluginDiscard()
 			}
