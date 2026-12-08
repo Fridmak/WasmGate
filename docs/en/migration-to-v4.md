@@ -48,6 +48,7 @@ for `once` and `headers`.
 | `mutation_policy` | `none` by default. `replace` requires `body_policy` and a guest with `CapMutation`. |
 | `inspect_timeout` | Default `3s` for one header block. |
 | `max_header_bytes` | Default `16 KiB`, hard cap `16389`; the header index accepts at most 512 fields. |
+| `hook_budget_per_conn` | Required and greater than zero for every listener with a plugin; bounds the measured guest time charged to one connection. There is no default. |
 
 `headers` with `sni_routes` and without TLS termination is rejected: the proxy
 cannot inspect plaintext HTTP through an encrypted passthrough stream.

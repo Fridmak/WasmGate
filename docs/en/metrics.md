@@ -51,6 +51,10 @@ See [`deployments/observability/README.md`](../../deployments/observability/READ
 | `wasmgate_connections_limit_rejected_total` | counter | refused by `max_conns` |
 | `wasmgate_connections_rate_rejected_total` | counter | refused by per-IP/concurrency limits |
 | `wasmgate_connections_plugin_rejected_total` | counter | refused by a WASM hook |
+| `wasmgate_connections_lifetime_closed_total` | counter | closed at `max_conn_lifetime` |
+| `wasmgate_connections_accept_rejected_total` | counter | sockets refused by the global `accept_rate` limiter |
+| `wasmgate_plugin_verdicts_total{phase,verdict}` | counter | guest hook calls: `phase` is `on_accept`, `on_event` or `on_close`; `verdict` is `allow`, `deny`, `error`, or `ok` for a completed close |
+| `wasmgate_plugin_budget_denied_total{listener}` | counter | `on_event` calls refused because a guest time budget was exhausted |
 | `wasmgate_plugin_instances_discarded_total` | counter | WASM instances destroyed after trap/timeout |
 | `wasmgate_plugin_header_incomplete_total` | counter | headers-mode requests rejected before dial (incomplete/oversized/HTTP-2) |
 | `wasmgate_upstream_dial_failures_total` | counter | failed upstream dials |
@@ -87,6 +91,9 @@ rate(wasmgate_relayed_bytes_total[5m])
 sum(rate(wasmgate_connections_limit_rejected_total[5m]))
 sum(rate(wasmgate_connections_rate_rejected_total[5m]))
 sum(rate(wasmgate_connections_plugin_rejected_total[5m]))
+sum(rate(wasmgate_plugin_budget_denied_total[5m])) by (listener)
+sum(rate(wasmgate_connections_lifetime_closed_total[5m]))
+sum(rate(wasmgate_connections_accept_rejected_total[5m]))
 wasmgate_upstream_healthy == 0
 wasmgate_control_agents{status="Online"}
 increase(wasmgate_control_agent_query_failures_total[5m]) > 0

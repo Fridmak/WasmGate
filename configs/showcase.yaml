@@ -14,12 +14,18 @@ admin_addr: "127.0.0.1:9098"
 admin_pprof: false
 admin_allow_remote: false
 
+# Optional global admission limit (omitted here: disabled):
+# accept_rate:
+#   per_second: 1000
+#   burst: 100
+
 listeners:
   - name: showcase-ipguard
     addr: "127.0.0.1:8100"
     upstream_pool: web
     plugin:
       path: "../plugins/examples/ipguard/ipguard.wasm"
+      hook_budget_per_conn: 250ms
 
   # The Basic credentials in http_guard are public demo credentials.
   - name: showcase-http-guard
@@ -27,6 +33,7 @@ listeners:
     upstream_pool: web
     plugin:
       path: "../plugins/examples/http_guard/http_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
 
@@ -35,6 +42,7 @@ listeners:
     upstream_pool: web
     plugin:
       path: "../plugins/examples/path_router/path_router.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
       route_pools: [api, static, ws]
@@ -47,6 +55,7 @@ listeners:
       "*.example.com": web
     plugin:
       path: "../plugins/examples/sni_guard/sni_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: once
       route_pools: [api, static, internal]
 
@@ -55,6 +64,7 @@ listeners:
     upstream_pool: web
     plugin:
       path: "../plugins/examples/protocol_router/protocol_router.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: once
       route_pools: [tls-backend, http-backend, ssh-backend, postgres, redis]
 
@@ -63,14 +73,18 @@ listeners:
     upstream_pool: redis
     plugin:
       path: "../plugins/examples/redis_guard/redis_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: stream
+      hook_budget_per_second: 2s
 
   - name: showcase-stream-guard
     addr: "127.0.0.1:8106"
     upstream_pool: web
     plugin:
       path: "../plugins/examples/stream_guard/stream_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: stream
+      hook_budget_per_second: 2s
 
   # The same ssl_preread routing without any WASM: useful as a baseline when
   # explaining what the plugin adds (arbitrary policy vs. a static map).
@@ -94,6 +108,7 @@ listeners:
   #     handshake_timeout: 10s
   #   plugin:
   #     path: "../plugins/examples/http_headers_guard/http_headers_guard.wasm"
+  #     hook_budget_per_conn: 250ms
   #     data_mode: headers
   #     timeout: 1s
 
@@ -103,6 +118,7 @@ listeners:
     idle_timeout: 30s
     plugin:
       path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
       body_policy: both
@@ -113,6 +129,7 @@ listeners:
     upstream_pool: web
     plugin:
       path: "../plugins/examples/http_headers_guard/http_headers_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
 
