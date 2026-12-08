@@ -467,11 +467,10 @@ func TestBodyPolicyRequiresHeaders(t *testing.T) {
 // header decision, which is the path this feature is meant to keep fast.
 const benchmarkRequest = "GET /bench HTTP/1.1\r\nHost: bench.test\r\nAuthorization: Basic dXNlcjpwYXNz\r\n\r\n"
 
-// TODO(P0 A5): the read-size histogram for copyInspected is not wired. The
-// read sizes are produced inside relay.Join, and the Inspector is built in the
-// connection handler, so a counter needs a relay.go hook. P0 does not change
-// the production path. The histogram is recorded on the stand (see
-// benchmarks/measurement-log.md, "Read-size histogram").
+// The read sizes that reach the stream hook are measured without touching the
+// production path by BenchmarkReadSizes in internal/proxy/relay: it drives
+// relay.copyInspected over a real loopback TCP connection and counts the sizes
+// of its Reads (P0 A5).
 
 // benchBodySizes are the per-operation body chunk sizes. 64 KiB matches the
 // rows published in benchmarks/linux-current-results.txt; 4 KiB and 1 MiB bound
@@ -490,8 +489,9 @@ var benchBodySizes = []struct {
 const benchmarkPostHead = "POST /bench HTTP/1.1\r\nHost: bench.test\r\nAuthorization: Basic dXNlcjpwYXNz\r\nContent-Length: %d\r\n\r\n"
 
 // benchmarkSinkReply is the reply of the body_policy: request backend after it
-// has consumed the whole request body.
-const benchmarkSinkReply = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+// has consumed the whole request body. It carries an explicit zero length: the
+// body framer refuses Content-Length on a 204.
+const benchmarkSinkReply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
 
 // BenchmarkHeadersBody measures body relay throughput per data mode, body size
 // and body_policy. Without body_policy, once and headers inspect one prefix and
@@ -541,7 +541,9 @@ func benchBodyWithMode(b *testing.B, mode, bodyPolicy string, bodyChunk int) {
 		InspectTimeout: time.Second,
 	}
 	if bodyPolicy != "" {
-		pluginCfg.MaxBodyBytes = 1 << 30
+		// The benchmark declares one Content-Length body of b.N chunks in a
+		// single request, so the limit must not depend on the calibrated b.N.
+		pluginCfg.MaxBodyBytes = 1 << 40
 	}
 	cfg := validated(b, edgeConfig([]string{backend}, func(lc *config.ListenerConfig) {
 		lc.Plugin = pluginCfg
@@ -583,7 +585,6 @@ func benchBodyWithMode(b *testing.B, mode, bodyPolicy string, bodyChunk int) {
 			n, err := conn.Read(buf)
 			got += int64(n)
 			if err != nil {
-				fmt.Println("DBG client", got, readTotal, bodyPolicy, err)
 				done <- err
 				return
 			}
@@ -620,11 +621,9 @@ func startBodySink(tb testing.TB, total int64) string {
 	return startBenchBackend(tb, func(c net.Conn) {
 		br := bufio.NewReader(c)
 		if err := discardHead(br); err != nil {
-			fmt.Println("DBG head", err)
 			return
 		}
-		if n, err := io.CopyN(io.Discard, br, total); err != nil {
-			fmt.Println("DBG copy", n, total, err)
+		if _, err := io.CopyN(io.Discard, br, total); err != nil {
 			return
 		}
 		_, _ = io.WriteString(c, benchmarkSinkReply)
