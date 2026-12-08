@@ -225,21 +225,6 @@ func readOneRequest(c net.Conn) ([]byte, error) {
 	}
 }
 
-func readOneHead(c net.Conn) ([]byte, error) {
-	var buf []byte
-	tmp := make([]byte, 4096)
-	for {
-		if idx := bytes.Index(buf, []byte("\r\n\r\n")); idx >= 0 {
-			return buf[:idx+4], nil
-		}
-		n, err := c.Read(tmp)
-		buf = append(buf, tmp[:n]...)
-		if err != nil {
-			return buf, err
-		}
-	}
-}
-
 func declaredLength(head []byte) int {
 	for _, line := range strings.Split(string(head), "\r\n") {
 		name, value, ok := strings.Cut(line, ":")
@@ -325,6 +310,47 @@ func TestSessionVerdictPerMessage(t *testing.T) {
 	}
 }
 
+func TestSessionEarlyResponseDrainsPrereadBody(t *testing.T) {
+	const body = "hello"
+	head := "POST /drain HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n"
+	req := head + body
+	resp := "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno"
+	eng := &fakeEngine{plan: abi4.InspectRequestHeaders | abi4.InspectRequestBody}
+	h := newHarness(t, eng, Options{HeadPolicy: HeadEach, Body: BodyRequest}, []byte(head), []byte(req), nil)
+	h.closeWrite(t)
+
+	gotBackend := make(chan []byte, 1)
+	go func() {
+		// Read exactly the head, leaving any body bytes in the socket. The
+		// backend must answer before reading the body.
+		requestHead := make([]byte, len(head))
+		if _, err := io.ReadFull(h.backend, requestHead); err != nil {
+			gotBackend <- nil
+			return
+		}
+		if _, err := h.backend.Write([]byte(resp)); err != nil {
+			gotBackend <- nil
+			return
+		}
+		rest, _ := io.ReadAll(h.backend)
+		gotBackend <- append(requestHead, rest...)
+	}()
+
+	clientBytes, err := io.ReadAll(h.client)
+	if err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if string(clientBytes) != resp {
+		t.Fatalf("client received %q, want the early response", clientBytes)
+	}
+	if out := h.wait(t); out.err != nil {
+		t.Fatalf("session error = %v", out.err)
+	}
+	if got := <-gotBackend; string(got) != req {
+		t.Fatalf("backend received %q, want the whole request including the preread body", got)
+	}
+}
+
 func TestSessionEarlyResponseClosesUnfinishedUpload(t *testing.T) {
 	head := "POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Length: 10\r\n\r\n"
 	prefix := head + "abc"
@@ -338,8 +364,8 @@ func TestSessionEarlyResponseClosesUnfinishedUpload(t *testing.T) {
 	gotBackend := make(chan backendResult, 1)
 	h := newHarness(t, eng, Options{HeadPolicy: HeadEach, Body: BodyRequest}, []byte(head), []byte(prefix), nil)
 	go func() {
-		requestHead, err := readOneHead(h.backend)
-		if err != nil {
+		requestHead := make([]byte, len(head))
+		if _, err := io.ReadFull(h.backend, requestHead); err != nil {
 			gotBackend <- backendResult{err: err}
 			return
 		}
@@ -359,18 +385,17 @@ func TestSessionEarlyResponseClosesUnfinishedUpload(t *testing.T) {
 		t.Fatalf("client received %q, want the early response", clientBytes)
 	}
 	out := h.wait(t)
-	if out.err != nil && !errors.Is(out.err, net.ErrClosed) {
-		t.Fatalf("session error = %v", out.err)
+	if out.err == nil {
+		t.Fatal("session accepted an upload aborted by an early response")
 	}
 	backend := <-gotBackend
 	if backend.err != nil && !errors.Is(backend.err, net.ErrClosed) {
 		t.Fatalf("backend error: %v", backend.err)
 	}
-	if !bytes.HasPrefix(backend.raw, []byte(head)) {
-		t.Fatalf("backend received %q, want the request head first", backend.raw)
-	}
-	if len(backend.raw) > len(head)+3 {
-		t.Fatalf("backend received %q, beyond the bytes the client sent", backend.raw)
+	// The three bytes already read from the client are forwarded; the rest of
+	// the declared body would need another client read and is aborted.
+	if want := head + "abc"; string(backend.raw) != want {
+		t.Fatalf("backend received %q, want %q", backend.raw, want)
 	}
 }
 

@@ -720,7 +720,7 @@ values `envelope` (default) and `pinned`.
 - I2b.3: deny, framing error, or unsupported framing (with `deny`) closes both sides; nothing after the failing unit is forwarded.
 - I2b.4: no per-request goroutine. Two goroutines per connection, as in `exchange.go:30` and `relay.go:83-84`.
 - I2b.5: `head_policy: first` with no `body_policy` hands the connection to `relay.Join` after the first head, so splice stays available (`relay.go:188-190`).
-- I2b.6: a response that completes while the request body is incomplete closes the connection (as today, `exchange.go:49-52`).
+- I2b.6: a final response that completes while the request body is incomplete aborts the upload, but only the part that still needs a client read. Bytes already received into the preread or the connection buffer are forwarded to the backend before both sides close. The response direction arms an immediate client read deadline and waits, bounded, for the request direction to drain its buffer; the outcome does not depend on which goroutine runs first. The same drain runs when the response direction ends before a final response (backend EOF, response framing error, or a client write failure).
 - I2b.7: `unsupported_framing: opaque` degrades the connection to `relay.Join` for its remaining life and increments a metric. Default `deny`.
 - I2b.8: `state_scope: message` resets a direction's slot at each head of that direction; `connection` resets only at close. Commit only on allow (`state_dispatch.go:17-21`).
 - I2b.9: state of one connection is never readable by another, in both ownership models. Enforced by `session/state.go` and proven by the forced-swap test; a violated assertion is a load-time failure, not a logged warning.

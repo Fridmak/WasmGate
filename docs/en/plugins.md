@@ -117,7 +117,9 @@ plugin:
   byte; set a listener `idle_timeout` to also bound a silent peer. Reads
   crossing the declared body end are rejected, and later messages are never
   forwarded. A transport error before the body ends closes the exchange. An
-  early final response can end an unfinished upload.
+  early final response aborts only the part of an upload that still needs a
+  client read; body bytes already read are forwarded before the connection
+  closes.
 - With `mutation_policy: replace`, a guest can replace an inspected body
   chunk with exactly the same number of bytes. Headers cannot be mutated.
   An unauthorized or invalid replacement closes the connection. Body checks

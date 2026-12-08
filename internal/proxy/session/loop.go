@@ -20,12 +20,16 @@ import (
 
 // exchange couples one request with its response. The request goroutine waits
 // on respDone before it reads the next head (I2b.1); the response goroutine
-// waits on reqDone only to detect an early final response (I2b.6).
+// waits on reqDone only to drain an early final response (I2b.6).
 type exchange struct {
 	headReq  bool
-	reqLeft  atomic.Int64
+	reqLeft  atomic.Int64 // declared body bytes not yet handed to a unit
 	reqDone  chan struct{}
 	respDone chan struct{}
+	// early is set by the response goroutine when the final response arrived
+	// while the request body was still being read. The request goroutine then
+	// must not read the next head.
+	early atomic.Bool
 }
 
 // run holds the per-invocation state of one Session. Session itself carries
@@ -154,11 +158,20 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		err := s.relayBody(ctx, dirRequest, ex, rd, framing, r.server, *buf, &r.tx, r.touch)
-		close(ex.reqDone)
+		err := func() error {
+			// Close reqDone even if relayBody panics: the response goroutine
+			// waits on it to drain an early final response.
+			defer close(ex.reqDone)
+			return s.relayBody(ctx, dirRequest, ex, rd, framing, r.server, *buf, &r.tx, r.touch)
+		}()
 		if err != nil {
 			s.metrics.RejectPlugin()
 			return err
+		}
+		if ex.early.Load() {
+			// The response goroutine aborted the upload. It closes both sides
+			// after reqDone; reading the next head would race that close.
+			return nil
 		}
 		select {
 		case <-ex.respDone:
@@ -175,7 +188,6 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 // the request head is on the wire, so an early final response can terminate an
 // unfinished upload.
 func (r *run) response(ctx context.Context, exCh <-chan *exchange) error {
-	s := r.s
 	rd := newConnReader(r.server, nil, r.touch)
 	buf := relay.GetBuffer()
 	defer relay.PutBuffer(buf)
@@ -190,36 +202,51 @@ func (r *run) response(ctx context.Context, exCh <-chan *exchange) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		head, err := rd.readHead(s.o.MaxHeader, s.o.InspectTimeout)
+		early, err := r.responseExchange(ctx, ex, rd, *buf)
 		if err != nil {
-			s.metrics.HeaderIncomplete()
-			return fmt.Errorf("%w: response head: %v", framer.ErrFraming, err)
-		}
-		f, err := s.prepareResponse(ctx, head, ex.headReq)
-		if err != nil {
-			s.metrics.RejectPlugin()
+			// The response direction is ending. Bytes already received from
+			// the client still go to the backend before both sides close.
+			r.abortUpload(ex)
 			return err
 		}
-		early := ex.reqLeft.Load() > 0
-		if err := writeAll(r.client, head, &r.rx, r.touch); err != nil {
-			return err
-		}
-		if err := s.relayBody(ctx, dirResponse, nil, rd, f, r.client, *buf, &r.rx, r.touch); err != nil {
-			s.metrics.RejectPlugin()
-			return err
-		}
-		close(ex.respDone)
 		if early {
-			// The backend answered before the upload completed. Forward the
-			// response and close: continuing would interleave an unfinished
-			// request with the next one (I2b.6).
+			r.abortUpload(ex)
 			r.close()
 			return nil
 		}
-		if s.o.HeadPolicy == HeadFirst {
+		if r.s.o.HeadPolicy == HeadFirst {
 			return nil
 		}
 	}
+}
+
+// responseExchange reads and forwards one response. early reports that the
+// final response completed while the request body was still outstanding; the
+// caller then aborts the remaining upload.
+func (r *run) responseExchange(ctx context.Context, ex *exchange, rd *connReader, buf []byte) (early bool, err error) {
+	s := r.s
+	head, err := rd.readHead(s.o.MaxHeader, s.o.InspectTimeout)
+	if err != nil {
+		s.metrics.HeaderIncomplete()
+		return false, fmt.Errorf("%w: response head: %v", framer.ErrFraming, err)
+	}
+	f, err := s.prepareResponse(ctx, head, ex.headReq)
+	if err != nil {
+		s.metrics.RejectPlugin()
+		return false, err
+	}
+	if err := writeAll(r.client, head, &r.rx, r.touch); err != nil {
+		return false, err
+	}
+	if err := s.relayBody(ctx, dirResponse, nil, rd, f, r.client, buf, &r.rx, r.touch); err != nil {
+		s.metrics.RejectPlugin()
+		return false, err
+	}
+	if ex.reqLeft.Load() > 0 {
+		return true, nil
+	}
+	close(ex.respDone)
+	return false, nil
 }
 
 // prepareResponse parses one response head and dispatches its head event when
@@ -313,6 +340,30 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, rd
 		if err := writeAll(dst, unit.Wire[:n], total, touch); err != nil {
 			return err
 		}
+	}
+}
+
+// earlyDrainGrace bounds how long a final response waits for a request body
+// that was already read from the client to reach the backend. The normal case
+// finishes in one write; the bound covers a backend that has stopped reading.
+const earlyDrainGrace = time.Second
+
+// abortUpload stops the part of the request body that still needs a client
+// read while letting the request goroutine forward bytes it already holds. It
+// moves the client read deadline into the past, marks the exchange so the
+// request goroutine does not read the next head, and waits (bounded) for the
+// body relay to finish. It is a no-op when the body is already complete.
+func (r *run) abortUpload(ex *exchange) {
+	if ex == nil || ex.reqLeft.Load() <= 0 {
+		return
+	}
+	ex.early.Store(true)
+	_ = r.client.SetReadDeadline(time.Now())
+	timer := time.NewTimer(earlyDrainGrace)
+	defer timer.Stop()
+	select {
+	case <-ex.reqDone:
+	case <-timer.C:
 	}
 }
 
