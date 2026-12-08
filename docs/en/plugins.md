@@ -87,7 +87,8 @@ plugin:
 **In `headers` mode any `body_policy` limits the connection to one HTTP/1
 exchange.** In `http` mode every message is framed and inspected, and the
 connection stays open. The policy only selects which body events the guest
-sees; framing is enforced in both directions either way. A `headers` exchange
+sees; framing is enforced in both directions either way, and `response` and
+`both` also dispatch the response head. A `headers` exchange
 closes both sockets after the first final response, even if the backend keeps
 its socket open; `http` closes only on a deny, a framing error, an early final
 response during an unfinished upload, or a peer close. Headers are not
