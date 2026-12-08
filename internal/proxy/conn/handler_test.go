@@ -54,6 +54,12 @@ func testConfig(mutate func(*config.ListenerConfig)) *config.Config {
 	return configtest.Apply(&config.Config{Version: 1, Listeners: []config.ListenerConfig{lc}, Pools: map[string]config.PoolConfig{"web": {Servers: []string{"127.0.0.1:1"}}}})
 }
 
+// handlerLivenessTimeout bounds how long the test waits for Handle to return.
+// It is a liveness check, not a latency assertion: a loaded machine (parallel
+// builds, race runs) can delay the goroutine well past one second without any
+// handler defect, and a tight bound turns that delay into a false failure.
+const handlerLivenessTimeout = 10 * time.Second
+
 func handleAndObserveClose(t *testing.T, h *Handler, listener string) {
 	t.Helper()
 	client, peer := net.Pipe()
@@ -65,7 +71,7 @@ func handleAndObserveClose(t *testing.T, h *Handler, listener string) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(handlerLivenessTimeout):
 		t.Fatal("handler did not return")
 	}
 }
