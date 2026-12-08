@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"wasmgate/internal/config"
+	"wasmgate/internal/config/configtest"
 	"wasmgate/internal/proxy"
 )
 
@@ -288,7 +289,7 @@ func startGoldenProxy(t *testing.T, backend string, p goldenPlugin, wasm []byte)
 		}},
 		Pools: map[string]config.PoolConfig{"web": {Servers: []string{backend}}},
 	}
-	if err := cfg.Validate(); err != nil {
+	if err := configtest.Apply(cfg).Validate(); err != nil {
 		t.Fatalf("validate config: %v", err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
