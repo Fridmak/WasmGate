@@ -289,3 +289,73 @@ func BenchmarkAllowParallel(b *testing.B) {
 		}
 	})
 }
+
+func TestCountMatchesAdmittedConnections(t *testing.T) {
+	l := New(5, time.Second)
+	ip := net.ParseIP("192.0.2.1")
+	for i := 0; i < 3; i++ {
+		if !l.Allow(ip, t0) {
+			t.Fatalf("connection %d refused", i+1)
+		}
+	}
+	if got := l.Count(ip, t0); got != 3 {
+		t.Fatalf("Count = %d, want 3", got)
+	}
+	if got := l.Count(ip, t0.Add(2*time.Second)); got != 0 {
+		t.Fatalf("Count outside the window = %d, want 0", got)
+	}
+	if got := l.Count(net.ParseIP("192.0.2.2"), t0); got != 0 {
+		t.Fatalf("Count for an unknown ip = %d, want 0", got)
+	}
+}
+
+func TestCountIsReadOnly(t *testing.T) {
+	l := New(1, time.Second)
+	ip := net.ParseIP("192.0.2.1")
+	if !l.Allow(ip, t0) {
+		t.Fatal("first connection refused")
+	}
+	if got := l.Count(ip, t0); got != 1 {
+		t.Fatalf("Count = %d, want 1", got)
+	}
+	if l.Count(ip, t0); l.Allow(ip, t0) {
+		t.Fatal("Count admitted a connection")
+	}
+}
+
+func TestSubnetCountTracksTheSubnetWindow(t *testing.T) {
+	l := NewWithOptions(Options{Max: 5, SubnetMax: 10, Window: time.Second})
+	first := net.ParseIP("192.0.2.1")
+	second := net.ParseIP("192.0.2.2")
+	l.Allow(first, t0)
+	l.Allow(second, t0)
+	if got := l.SubnetCount(first, t0); got != 2 {
+		t.Fatalf("SubnetCount = %d, want 2", got)
+	}
+	if got := l.Count(first, t0); got != 1 {
+		t.Fatalf("Count = %d, want 1", got)
+	}
+	if got := l.SubnetCount(net.ParseIP("198.51.100.1"), t0); got != 0 {
+		t.Fatalf("SubnetCount for another subnet = %d, want 0", got)
+	}
+}
+
+func TestBanStrikesReadsTheBackoffCounter(t *testing.T) {
+	l := NewWithOptions(Options{Max: 1, Window: time.Second, BanDuration: time.Minute})
+	ip := net.ParseIP("192.0.2.1")
+	if got := l.BanStrikes(ip); got != 0 {
+		t.Fatalf("initial BanStrikes = %d, want 0", got)
+	}
+	if !l.Allow(ip, t0) {
+		t.Fatal("first connection refused")
+	}
+	if l.Allow(ip, t0) {
+		t.Fatal("second connection inside the limit was allowed")
+	}
+	if got := l.BanStrikes(ip); got != 1 {
+		t.Fatalf("BanStrikes = %d, want 1", got)
+	}
+	if got := l.BanStrikes(net.ParseIP("192.0.2.2")); got != 0 {
+		t.Fatalf("BanStrikes for an unknown ip = %d, want 0", got)
+	}
+}
