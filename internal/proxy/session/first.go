@@ -71,34 +71,21 @@ func (s *Session) acceptFirstBody(ctx context.Context, dir direction, data []byt
 // an unauthorized or length-changing replacement, commits state on allow and
 // applies an allowed replacement in place.
 func (s *Session) inspectFirstUnit(ctx context.Context, dir direction, u framer.Unit) error {
-	r, err := s.call.OnEventResult(ctx, s.connID, phaseFor(dir), u.Flags, abi4.Event{
-		Block: u.Payload, State: s.states.bytes(dir),
-	})
+	result, err := s.dispatchBodyUnit(ctx, dir, u.Payload, u.Flags)
 	if err != nil {
-		s.metrics.PluginDiscard()
 		return err
-	}
-	if r.Verdict != abi4.VerdictAllow {
-		return errDenied
 	}
 	if u.Flags&abi4.FlagTruncated != 0 {
 		return nil
 	}
-	if r.MutationPresent {
-		if s.o.Mutation != MutationReplace {
-			return errMutationPolicy
-		}
-		if len(r.Mutation) != len(u.Payload) {
-			return errMutationLength
-		}
+	if err := s.checkBodyMutation(len(u.Payload), result); err != nil {
+		return err
 	}
-	if r.StatePresent {
-		if err := s.states.commit(dir, r.State); err != nil {
-			return err
-		}
+	if err := s.commitBodyState(dir, result); err != nil {
+		return err
 	}
-	if r.MutationPresent {
-		copy(u.Payload, r.Mutation)
+	if result.MutationPresent {
+		copy(u.Payload, result.Mutation)
 	}
 	return nil
 }

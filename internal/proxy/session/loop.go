@@ -415,26 +415,21 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, rd
 			ex.reqLeft.Add(-int64(len(unit.Wire)))
 		}
 		if inspect {
-			result, err := s.call.OnEventResult(ctx, s.connID, phase, unit.Flags, abi4.Event{
-				Block: unit.Payload, State: s.states.bytes(dir),
-			})
+			result, err := s.dispatchBodyUnit(ctx, dir, unit.Payload, unit.Flags)
 			if err != nil {
-				s.metrics.PluginDiscard()
 				return err
 			}
-			if result.Verdict != abi4.VerdictAllow {
-				return errDenied
-			}
 			if unit.Flags&abi4.FlagTruncated == 0 {
+				if err := s.checkBodyMutation(len(unit.Payload), result); err != nil {
+					return err
+				}
 				if result.MutationPresent {
 					if err := adapter.Replace(Decision{Mutation: result.Mutation, MutationPresent: true}); err != nil {
 						return err
 					}
 				}
-				if result.StatePresent {
-					if err := s.states.commit(dir, result.State); err != nil {
-						return err
-					}
+				if err := s.commitBodyState(dir, result); err != nil {
+					return err
 				}
 			}
 		}
