@@ -1448,6 +1448,7 @@ Each capability states its cost as the ratio of candidate to baseline, measured 
 | 20 | D1, D12. Brief's absolute figures and absolute gates | Resolved by policy | Not used. Replaced by the noise-bounded L4 rule (section 8.4) and the per-capability ratios (section 8.5) | Done |
 | 21 | D13. Envoy is not in the comparison harness | Decided | Not added in this release. The directional check uses the harnessed proxies, HAProxy TCP and nginx stream (section 8.6) | Done |
 | 22 | N6. New config keys need docs and examples in both languages | Open | Same-commit rule (AGENTS.md) | Every phase |
+| 23 | D2. Duplicated logic must collapse into one place | Open, tracked | Known sites: header-index construction in `abi4/engine/adapters.go:53` vs `proxy/budget/budget.go:338`; `httpinspect.contentLength` is a pass-through wrapper; `httpinspect` and `conn/handler.go` both build head indexes. Rule: one implementation, the second caller delegates. Re-scan after P2c, when `Exchange` is deleted | After P2c |
 
 ---
 
