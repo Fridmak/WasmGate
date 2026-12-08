@@ -29,18 +29,40 @@ and bounded effects.
    accepted connection.
 4. Backward compatibility is not a goal (no users yet). Rollback is a redeploy of
    the previous config+binary pair. `KnownFields(true)` stays.
-5. HTTP/2 parsing, per-exchange routing (rung 3), holdback redaction and the
+5. HTTP/2 parsing, per-exchange routing (rung 3) and the
    `unsupported_framing: opaque` fallback are out of scope for this release.
 6. Performance policy: no hardcoded targets. The L4 splice path must stay within
    its own pre-change noise band; each capability reports its cost as a ratio
    against the baseline it builds on.
+7. Session owns the connection and the engine calls; a `BodyAdapter` owns framing
+   and unit production. `framed` (chunked units, in-place mutation) and
+   `buffered` (whole message, arbitrary replacement, kernel-recomputed
+   `Content-Length`) are separate adapters, chosen per listener at load. A
+   listener resolves exactly one adapter, so the two body mechanisms cannot mix.
+8. State ownership is explicit. `envelope` (default) passes state through the
+   IN/OUT section and returns instances to the pool; `pinned` keeps the instance
+   for the connection and the state in guest memory. Isolation between connections
+   is an invariant proven by a test, not a warning in the documentation.
+9. Holdback for framed redaction is in scope (supersedes the earlier
+   detection-only decision): withholding the last `holdback_bytes` of each unit
+   is what turns a probabilistic cross-boundary leak into a guarantee, at a cost
+   of that many bytes per direction and tail latency only. Detection-only remains
+   the default (`holdback_bytes: 0`).
+10. An author toolchain ships as part of the deliverable: a `no_std` SDK whose
+    primitives all map to existing sections, a local runner that uses the
+    production engine, and a plugin template. The SDK adds no import; it is a
+    parsing library, not a host bridge.
 
 ## Consequences
 
 - `httpinspect.Exchange` is deleted once the Session passes its ported tests and
   the golden corpus (recorded on `2ff37ac` in a separate worktree) replays with
   zero differences.
-- Config gains `data_mode: http` and mode-specific keys; `headers` semantics are
-  pinned by golden transcripts, not by a runtime switch.
+- Config gains `data_mode: http`, `body_mode`, `state_model` and mode-specific
+  keys; `headers` semantics are pinned by golden transcripts, not by a runtime
+  switch.
 - The measurement log (`benchmarks/measurement-log.md`) records noise bands,
   ratios and the recommended budget value; the plan itself contains no numbers.
+- Two body mechanisms mean two cost profiles: `buffered` trades request latency
+  for an exact rewrite, `framed` keeps streaming and pays `holdback_bytes` per
+  direction for its guarantee. Both are opt-in and measured separately.
