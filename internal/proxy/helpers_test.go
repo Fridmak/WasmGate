@@ -32,7 +32,7 @@ var (
 // testLogger returns a logger that discards everything, so test output stays
 // readable.
 func testLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+	return slog.New(slog.NewTextHandler(os.Stderr, nil))
 }
 
 // wasmOnHeadersDenyX returns a minimal WASM module exporting:
