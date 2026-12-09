@@ -1,8 +1,9 @@
 # WasmGate ABI v4 wire contract
 
 The guest has one call at a time per instance. `i32` pointers are byte offsets
-in Wasm linear memory. Use [`wg_v4_plugin!`](../../plugins/rust/examples/common/src/v4.rs)
-for a Rust event guest, or `wg_v4_metadata!` for lifecycle metadata.
+in Wasm linear memory. Use `wg_sdk::plugin!` for a Rust event guest and
+`wg_sdk::lifecycle!` for a Rust lifecycle guest; the raw `wg-common` macros
+`wg_v4_plugin!` and `wg_v4_metadata!` remain the low-level surface.
 
 ## Exports and capabilities
 
@@ -21,6 +22,19 @@ IP words are big-endian and IPv4 is encoded as `::ffff:a.b.c.d`. Events use
 the low 32 bits of the return value: `0` allow, `1` deny, `2 + index` route
 before dial in `once` or request headers. Negative and out-of-range values
 are invalid. Route and deny verdicts never apply OUT effects.
+
+The Rust SDK maps the lifecycle hooks to one macro and one policy type:
+`wg_sdk::lifecycle!(policy)` exports `on_accept` and `on_close_ex` and declares
+`CapLifecycle`. The policy has the signature `fn(LifecycleCtx) -> Verdict`.
+`LifecycleCtx::peer` is a `PeerAddr` decoded from `ip_hi`/`ip_lo`: the
+IPv4-mapped prefix becomes `PeerAddr::V4`, everything else stays
+`PeerAddr::V6`, and `Display` prints the compressed form. `LifecycleCtx::phase`
+is `Hook::Accept` or `Hook::Close`; `rx_bytes` and `tx_bytes` are meaningful on
+close. `on_accept` carries no connection id, so `conn_id` is `0` on
+`Hook::Accept`, and the source port is not part of `LifecycleCtx`. The SDK
+exports the `_ex` close hook because it is the only form that yields `conn_id`;
+the kernel calls `on_close_ex` when exported and `on_close` otherwise, never
+both.
 
 | Bit | Capability | Use |
 |---|---|---|
