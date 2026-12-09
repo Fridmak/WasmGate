@@ -30,6 +30,10 @@ checked out in `plugins/rust/template`. A project created by
 its `Cargo.toml` at `<checkout>/plugins/rust/sdk`. `.cargo/config.toml` sets the 16 KiB wasm stack used by
 the repository's reference guests; build from this directory so Cargo reads it.
 
+For an L4 lifecycle listener, start from `../template-lifecycle` instead: it uses
+`wg_sdk::lifecycle!` and exports `on_accept`/`on_close_ex`. It is not copied by
+`wasmgate plugin new`.
+
 ## Test locally
 
 The same policy function runs natively, without Wasm:
