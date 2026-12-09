@@ -118,6 +118,10 @@ type Fixture struct {
 	// Block is the event payload, base64 in JSON. For header phases it is a
 	// complete CRLF-terminated HTTP head unless Headers is set.
 	Block []byte `json:"block,omitempty"`
+	// Overlap is the already-seen body prefix, base64 in JSON. It is valid
+	// only for request_body and response_body phases and requires the guest to
+	// declare CapOverlap. The runner presents it through IN section 7.
+	Overlap []byte `json:"overlap,omitempty"`
 	// Headers builds a header block from "Name: value" lines. When set, Block
 	// must be empty or contain only the CRLF-terminated start line; the runner
 	// appends the lines and the terminating blank line before indexing. It is
@@ -284,9 +288,19 @@ func RunWithLimits(ctx context.Context, wasmPath string, fixture Fixture, limits
 	if fixture.RoutePools < 0 {
 		return Result{}, errors.New("plugindev: route_pools must not be negative")
 	}
+	requiredCaps := abi4.Caps(0)
+	if len(fixture.Overlap) != 0 {
+		if plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) == 0 {
+			return Result{}, errors.New("plugindev: overlap requires request_body or response_body")
+		}
+		if len(fixture.Overlap) > abi4.MaxOverlap {
+			return Result{}, fmt.Errorf("plugindev: overlap is %d bytes, maximum is %d", len(fixture.Overlap), abi4.MaxOverlap)
+		}
+		requiredCaps |= abi4.CapOverlap
+	}
 	eng, err := abi4.LoadFile(ctx, wasmPath, abi4.Options{
 		Plan:           plan,
-		RequiredCaps:   0,
+		RequiredCaps:   requiredCaps,
 		InCap:          limits.InCap,
 		OutCap:         limits.OutCap,
 		MaxMemoryPages: limits.MaxMemoryPages,
@@ -376,7 +390,7 @@ func runEvent(ctx context.Context, eng *abi4.Engine, fx Fixture, phase abi4.Phas
 	if err != nil {
 		return Result{}, err
 	}
-	ev := abi4.Event{Block: block}
+	ev := abi4.Event{Block: block, Overlap: fx.Overlap}
 	if fx.State != nil {
 		ev.State = *fx.State
 	}

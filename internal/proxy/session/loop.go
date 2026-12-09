@@ -100,6 +100,7 @@ func (s *Session) Run(ctx context.Context, pre Preread, client, server net.Conn)
 	wg.Wait()
 	r.close()
 	s.states.reset()
+	s.resetOverlap()
 	return Result{Rx: r.rx, Tx: r.tx, Close: r.reason(reqErr, respErr)}, firstError(reqErr, respErr)
 }
 

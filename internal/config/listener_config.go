@@ -62,6 +62,10 @@ const (
 	// DefaultMaxInstances bounds concurrent ABI v4 guest instances per plugin.
 	DefaultMaxInstances = 64
 
+	// MaxOverlapBytes is the hard ceiling of the cross-unit overlap window. It
+	// matches the ABI section 7 bound.
+	MaxOverlapBytes = plan.MaxOverlap
+
 	// MaxInstancesLimit is a configuration sanity ceiling. Each active
 	// instance may reserve max_memory_pages of linear memory, so allowing an
 	// unbounded value would recreate the exhaustion problem this limit exists
@@ -197,6 +201,11 @@ type PluginConfig struct {
 	// MaxBufferedBody bounds one whole buffered message body in bytes. It is
 	// valid only with body_mode buffered and defaults to 32 KiB.
 	MaxBufferedBody int64 `yaml:"max_buffered_body"`
+	// OverlapBytes retains this many already-forwarded body bytes and prepends
+	// them to the next body event, so a guest can match a pattern across a unit
+	// boundary. 0 disables it; the maximum is 64. It requires body_policy and
+	// is refused with body_mode buffered.
+	OverlapBytes int `yaml:"overlap_bytes"`
 	// Chunked selects chunked body handling: "reject" (default) or "decode".
 	// decode accepts Transfer-Encoding: chunked and inspects the decoded
 	// payload while forwarding the original wire bytes. http only.
@@ -480,6 +489,17 @@ func (l *ListenerConfig) Validate() error {
 		if need > available {
 			return fmt.Errorf("plugin.max_buffered_body %d does not fit plugin.max_memory_pages %d: buffered IN+OUT windows need %d bytes but the guest is limited to %d",
 				l.Plugin.MaxBufferedBody, pages, need, available)
+		}
+	}
+	if l.Plugin.OverlapBytes < 0 || l.Plugin.OverlapBytes > MaxOverlapBytes {
+		return fmt.Errorf("plugin.overlap_bytes must be between 0 and %d", MaxOverlapBytes)
+	}
+	if l.Plugin.OverlapBytes > 0 {
+		if l.Plugin.BodyPolicy == "" {
+			return errors.New("plugin.overlap_bytes requires plugin.body_policy")
+		}
+		if l.Plugin.BodyMode == BodyModeBuffered {
+			return errors.New("plugin.overlap_bytes cannot be combined with plugin.body_mode buffered")
 		}
 	}
 	switch l.Plugin.Chunked {

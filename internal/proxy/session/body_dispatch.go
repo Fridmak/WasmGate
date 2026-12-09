@@ -17,8 +17,18 @@ import (
 // Truncated units are dispatched as well: the guest sees the bytes it was
 // given, but the caller must not apply effects from them.
 func (s *Session) dispatchBodyUnit(ctx context.Context, phase abi4.Phase, dir direction, payload []byte, flags abi4.Flags) (abi4.EventResult, error) {
+	var overlap []byte
+	if s.o.Overlap > 0 && isBodyPhase(phase) {
+		st := &s.overlap[dir]
+		if flags&abi4.FlagFirst != 0 {
+			st.reset()
+		}
+		if len(payload) > 0 {
+			overlap = st.bytes()
+		}
+	}
 	result, err := s.call.OnEventResult(ctx, s.connID, phase, flags, abi4.Event{
-		Block: payload, State: s.states.bytes(dir),
+		Block: payload, Overlap: overlap, State: s.states.bytes(dir),
 	})
 	if err != nil {
 		s.metrics.PluginDiscard()
@@ -27,7 +37,16 @@ func (s *Session) dispatchBodyUnit(ctx context.Context, phase abi4.Phase, dir di
 	if result.Verdict != abi4.VerdictAllow {
 		return abi4.EventResult{}, errDenied
 	}
+	if s.o.Overlap > 0 && isBodyPhase(phase) && flags&abi4.FlagTruncated == 0 && len(payload) > 0 {
+		s.overlap[dir].push(payload)
+	}
 	return result, nil
+}
+
+// isBodyPhase reports whether phase is one of the two streamed body phases.
+// SSE events carry one complete event and never an overlap prefix.
+func isBodyPhase(phase abi4.Phase) bool {
+	return phase == abi4.PhaseRequestBody || phase == abi4.PhaseResponseBody
 }
 
 // checkBodyMutation validates a same-length replacement before anything is

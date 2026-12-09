@@ -22,6 +22,7 @@ type fakeCall struct {
 	phase    abi4.Phase
 	flags    abi4.Flags
 	block    []byte
+	overlap  []byte
 	state    []byte
 	index    []abi4.Ent
 	start    abi4.StartLine
@@ -55,6 +56,7 @@ func (f *fakeEngine) OnEventResult(_ context.Context, connID uint64, phase abi4.
 		phase:    phase,
 		flags:    flags,
 		block:    append([]byte(nil), ev.Block...),
+		overlap:  append([]byte(nil), ev.Overlap...),
 		state:    append([]byte(nil), ev.State...),
 		index:    append([]abi4.Ent(nil), ev.Index...),
 		conn:     ev.Conn,
