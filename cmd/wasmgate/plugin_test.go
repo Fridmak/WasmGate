@@ -188,6 +188,61 @@ func TestPluginNewCopiesTemplateAndRefusesOverwrite(t *testing.T) {
 	}
 }
 
+func TestPluginNewGoTemplate(t *testing.T) {
+	dir := t.TempDir()
+	code, stdout, stderr := runPlugin(t, "new", "guard", "--lang", "go", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "tinygo build") {
+		t.Fatalf("output does not describe the Go build: %q", stdout)
+	}
+	target := filepath.Join(dir, "guard")
+	for _, rel := range []string{"go.mod", "main.go", "exports.go", "main_test.go", "README.md", "fixtures/allow.json"} {
+		if _, err := os.Stat(filepath.Join(target, rel)); err != nil {
+			t.Fatalf("missing %s: %v", rel, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(target, "embed.go")); !os.IsNotExist(err) {
+		t.Fatalf("Go template copied its embed.go: %v", err)
+	}
+	main, err := os.ReadFile(filepath.Join(target, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(main), "wg.Handle(inspect)") {
+		t.Fatalf("main.go does not register the policy: %s", main)
+	}
+	exports, err := os.ReadFile(filepath.Join(target, "exports.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(exports), "//go:wasmexport on_event") {
+		t.Fatalf("exports.go does not declare on_event: %s", exports)
+	}
+	mod, err := os.ReadFile(filepath.Join(target, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mod), "wasmgate/plugins/go/sdk") {
+		t.Fatalf("go.mod does not depend on the Go SDK: %s", mod)
+	}
+}
+
+func TestPluginNewRejectsUnknownLanguage(t *testing.T) {
+	dir := t.TempDir()
+	code, _, stderr := runPlugin(t, "new", "demo", "--lang", "zig", "--dir", dir)
+	if code != 1 {
+		t.Fatalf("exit = %d", code)
+	}
+	if !strings.Contains(stderr, "unsupported language") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "demo")); !os.IsNotExist(err) {
+		t.Fatalf("rejected template created a directory: %v", err)
+	}
+}
+
 func TestPluginHelp(t *testing.T) {
 	code, stdout, _ := runPlugin(t, "-h")
 	if code != 0 {
