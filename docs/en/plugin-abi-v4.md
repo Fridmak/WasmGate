@@ -72,10 +72,9 @@ A kernel that does not define bit 10 rejects it at load as an unknown
 capability; a kernel that predates that check rejects OUT section 10 as an
 unknown section. Either way a new guest fails closed on an old kernel. Header
 ops require `data_mode: http` with `head_policy: each`: the one-head
-compatibility path cannot rebuild a head. With the default engine, reserve
-at least 44 KiB at `wg_buf_ptr` (first
-40 KiB used for IN); an OUT-capable guest also needs 4 KiB at `wg_out_ptr` that
-does not overlap the active IN region.
+compatibility path cannot rebuild a head. With the default engine, reserve at
+least 44 KiB at `wg_buf_ptr` (first 40 KiB used for IN); an OUT-capable guest
+also needs 4 KiB at `wg_out_ptr` that does not overlap the active IN region.
 The engine clears OUT before a call. All zero bytes or a valid zero-section
 OUT means no effects. A valid section can be explicitly present with length
 zero. The proxy stores state only for guests that opt into both state bits.
@@ -223,10 +222,9 @@ index, an index entry that does not describe a header line, a forbidden name or
 a rebuilt head that does not re-parse is refused, and the kernel forwards
 nothing of that head.
 
-Body replacement
-carries the complete message body of a `buffered` listener; the kernel validates
-it against `max_buffered_body`, recomputes `Content-Length`, and forwards every
-other head byte unchanged. It requires the `InspectBodyReplace` plan bit and a
+Body replacement carries the complete message body of a `buffered` listener;
+the kernel validates it against `max_buffered_body`, recomputes
+`Content-Length`, and forwards every other head byte unchanged. It requires the `InspectBodyReplace` plan bit and a
 guest declaring bit 14; a buffered listener with `mutation_policy: redact` uses
 section 9 instead. Each index entry is `name_off:u32, value_off:u32,
 name_len:u16, value_len:u16, aux:u32`; the host emits `aux=0`. Name and value

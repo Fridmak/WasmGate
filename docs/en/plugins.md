@@ -465,13 +465,18 @@ bit and accepts OUT section 11 from a guest declaring `CapBodyReplace`. A
 fixture that exercises span redaction sets `"spans": true`; the runner adds
 `CapSpans` and accepts OUT section 9, and `expect.spans` compares `{start, end}`
 ranges in fresh-payload order. `spans` and `body_replace` are mutually
-exclusive. A body fixture may set `"overlap"` (base64) to exercise the section 7
-prefix; the runner adds `CapOverlap` to the required capabilities. When
+exclusive. A `request_headers` or `response_headers` fixture that exercises
+header operations sets `"header_ops": true`; the runner adds `CapHeaderOps` and
+accepts OUT section 10, and `expect.header_ops` compares `{op, index}` records
+(`op` is `"mask"` or `"drop"`) in guest order. `header_ops` is mutually
+exclusive with `spans` and `body_replace`. A body fixture may set `"overlap"`
+(base64) to exercise the section 7 prefix; the runner adds `CapOverlap` to the
+required capabilities. When
 `headers` is present, `block` may be empty or hold only the start line; the
 runner appends the header lines before building the host index. `expect`
-compares the verdict and any listed `mutation`, `body_replace`, `spans` or
-`state`. `plugin test` prints `PASS` or `FAIL` per file and exits non-zero when
-any fixture fails.
+compares the verdict and any listed `mutation`, `body_replace`, `spans`,
+`header_ops` or `state`. `plugin test` prints `PASS` or `FAIL` per file and
+exits non-zero when any fixture fails.
 
 Keep one fixture directory per guest. The runner takes a single module and runs
 every file in the directory against it, so mixing guests in one directory
@@ -570,6 +575,7 @@ exports by hand.
 |---|---|---|
 | `replace_same_len` | 6 mutation | `CapMutation` |
 | `spans` | 9 spans | `CapSpans` |
+| `header_ops` | 10 header ops | `CapHeaderOps` |
 | `replace`, `replace_body`, `rewrite_body` | 11 body replace | `CapBodyReplace` |
 | `state` | 5 state | `CapStateOut` |
 

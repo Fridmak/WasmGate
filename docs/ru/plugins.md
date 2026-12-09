@@ -192,7 +192,7 @@ plugin:
 - Ядро пересобирает head и заново разбирает его по грамматике запроса или
   ответа перед пересылкой. Некорректная запись, индекс вне head, запись
   индекса, не описывающая строку заголовка, защищённое имя или head, который
-  не разбирается заново, запрещают сообщение и закрывают соединение; ни один
+  не разбирается заново, отклоняют сообщение и закрывают соединение; ни один
   байт этого head не пересылается.
 - Фрейминг и состояние соединения защищены. Заголовки `Content-Length`,
   `Transfer-Encoding`, `Connection`, `Upgrade`, `Expect`, `Keep-Alive`, `TE`,
@@ -203,7 +203,7 @@ plugin:
 - Операции применяются к каждому head и не переходят в следующее сообщение
   keep-alive-соединения. Они не требуют `body_policy` и не добавляют событие
   head ответа: head ответа проверяется, только если его выбрал план, например
-  `body_policy: response` или `both`. Секция 10 взаимоисключающа с mutation
+  `body_policy: response` или `both`. Секцию 10 нельзя сочетать с mutation
   (6), spans (9) и заменой тела (11) в одном событии: эффекты head и тела
   разделены.
 - `plugins/rust/examples/secret_redact/` — эталонный гость для этого
@@ -467,12 +467,17 @@ wasmgate plugin new  my_go_guard --lang go --dir plugins
 OUT-секцию 11 от гостя с `CapBodyReplace`. Для проверки span-редакции задайте
 `"spans": true`: раннер добавит `CapSpans` и примет OUT-секцию 9, а
 `expect.spans` сравнит диапазоны `{start, end}` в порядке свежего payload.
-`spans` и `body_replace` взаимоисключающи. Поле `"overlap"` (base64) задаёт
-префикс секции 7; раннер добавит `CapOverlap` в требуемые возможности. Если
-задан `headers`, `block` может
-быть пустым или содержать только стартовую строку; строки заголовков
-добавляются до построения host-индекса. `expect` сравнивает вердикт и
-указанные `mutation`, `body_replace`, `spans` или `state`. `plugin test` печатает
+`spans` и `body_replace` взаимоисключающи. Фикстура `request_headers` или
+`response_headers`, проверяющая операции с заголовками, задаёт
+`"header_ops": true`: раннер добавит `CapHeaderOps` и примет OUT-секцию 10,
+а `expect.header_ops` сравнит записи `{op, index}` (`op` — `"mask"` или
+`"drop"`) в порядке гостя.
+`header_ops` нельзя сочетать со `spans` или `body_replace`. Поле
+`"overlap"` (base64) задаёт префикс секции 7; раннер добавит `CapOverlap` в
+требуемые возможности. Если задан `headers`, `block` может быть пустым или
+содержать только стартовую строку; строки заголовков добавляются до
+построения host-индекса. `expect` сравнивает вердикт и указанные `mutation`,
+`body_replace`, `spans`, `header_ops` или `state`. `plugin test` печатает
 `PASS` или `FAIL` по каждому файлу и завершается с ненулевым кодом, если хотя
 бы одна фикстура не прошла.
 
@@ -572,6 +577,7 @@ lifecycle-экспорта вручную.
 |---|---|---|
 | `replace_same_len` | 6 mutation | `CapMutation` |
 | `spans` | 9 spans | `CapSpans` |
+| `header_ops` | 10 header ops | `CapHeaderOps` |
 | `replace`, `replace_body`, `rewrite_body` | 11 body replace | `CapBodyReplace` |
 | `state` | 5 state | `CapStateOut` |
 
