@@ -73,6 +73,11 @@ type PluginPipeline struct {
 	PreDial     bool
 	Body        bool
 	ReplaceBody bool
+	// Buffered reports that inspected bodies are accumulated whole and may be
+	// replaced through OUT section 11. MaxBufferedBody is the resolved positive
+	// limit (the config default is applied here as well).
+	Buffered        bool
+	MaxBufferedBody int64
 	// HeadPolicy, StateScope and StateModel apply to PluginHTTP only.
 	HeadPolicy session.HeadPolicy
 	StateScope session.StateScope
@@ -133,6 +138,29 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		opts.RequiredCaps |= abi4.CapMutation
 	default:
 		return p, opts, fmt.Errorf("unsupported mutation_policy %q", pc.MutationPolicy)
+	}
+	switch pc.BodyMode {
+	case "", config.BodyModeFramed:
+	case config.BodyModeBuffered:
+		if !p.Body {
+			return p, opts, errors.New("body_mode buffered requires body_policy")
+		}
+		if p.ReplaceBody {
+			return p, opts, errors.New("body_mode buffered cannot be combined with mutation_policy replace")
+		}
+		if pc.MaxBufferedBody < 0 {
+			return p, opts, errors.New("max_buffered_body cannot be negative")
+		}
+		max := pc.MaxBufferedBody
+		if max == 0 {
+			max = config.DefaultMaxBufferedBody
+		}
+		p.Buffered = true
+		p.MaxBufferedBody = max
+		opts.Plan |= abi4.InspectBodyReplace
+		opts.InCap, opts.OutCap = abi4.BufferedWindow(max)
+	default:
+		return p, opts, fmt.Errorf("unsupported body_mode %q", pc.BodyMode)
 	}
 	return p, opts, nil
 }
@@ -275,6 +303,8 @@ func samePluginConfig(a, b config.PluginConfig) bool {
 		a.HeadPolicy == b.HeadPolicy &&
 		a.StateScope == b.StateScope &&
 		a.StateModel == b.StateModel &&
+		a.BodyMode == b.BodyMode &&
+		a.MaxBufferedBody == b.MaxBufferedBody &&
 		a.HookBudgetPerConn == b.HookBudgetPerConn &&
 		a.HookBudgetPerSecond == b.HookBudgetPerSecond &&
 		slices.Equal(a.RoutePools, b.RoutePools) &&

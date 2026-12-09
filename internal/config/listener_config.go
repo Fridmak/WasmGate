@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"time"
+
+	"wasmgate/internal/plugin/abi4/plan"
 )
 
 // Listener defaults, applied by Validate when the field keeps its zero value.
@@ -42,6 +44,20 @@ const (
 	// body_policy. It prevents a declared length from parking a connection
 	// indefinitely and caps the memory/work attributable to one exchange.
 	DefaultMaxBodyBytes int64 = 1 << 20
+
+	// DefaultMaxBufferedBody bounds one whole buffered message body when
+	// body_mode is buffered and the key is omitted. It is deliberately small:
+	// a buffered listener trades request latency and memory for a complete
+	// rewrite, so the mode is opt-in per listener.
+	DefaultMaxBufferedBody int64 = 32 * 1024
+
+	// DefaultMaxMemoryPages mirrors the engine's default linear-memory cap. It
+	// is repeated here because config validation is pure data and must be able
+	// to reject a buffered window that cannot fit the guest.
+	DefaultMaxMemoryPages = 17
+
+	// pageSize is the Wasm linear-memory page size.
+	pageSize = 64 * 1024
 
 	// DefaultMaxInstances bounds concurrent ABI v4 guest instances per plugin.
 	DefaultMaxInstances = 64
@@ -89,6 +105,12 @@ const (
 	StateModelEnvelope = "envelope"
 	// StateModelPinned keeps one guest instance and its memory per connection.
 	StateModelPinned = "pinned"
+	// BodyModeFramed streams bounded body units and forwards each one after
+	// its own verdict (default).
+	BodyModeFramed = "framed"
+	// BodyModeBuffered accumulates one whole message body and dispatches one
+	// body event before forwarding anything.
+	BodyModeBuffered = "buffered"
 )
 
 // ListenerConfig describes a single front-facing TCP listener.
@@ -148,6 +170,13 @@ type PluginConfig struct {
 	// StateModel selects state ownership: "envelope" (default) or "pinned".
 	// Pinned requires state_scope: connection. http only.
 	StateModel string `yaml:"state_model"`
+	// BodyMode selects how inspected bodies are delivered: "framed" (default)
+	// streams bounded units; "buffered" holds the whole message and allows a
+	// complete replacement. Buffered requires body_policy.
+	BodyMode string `yaml:"body_mode"`
+	// MaxBufferedBody bounds one whole buffered message body in bytes. It is
+	// valid only with body_mode buffered and defaults to 32 KiB.
+	MaxBufferedBody int64 `yaml:"max_buffered_body"`
 	// HookBudgetPerConn bounds the total guest execution time of all hook
 	// calls on one connection. It is required and must be positive for every
 	// listener with a plugin; there is no default.
@@ -376,6 +405,48 @@ func (l *ListenerConfig) Validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown plugin.mutation_policy %q (want none or replace)", l.Plugin.MutationPolicy)
+	}
+	switch l.Plugin.BodyMode {
+	case "":
+		l.Plugin.BodyMode = BodyModeFramed
+	case BodyModeFramed, BodyModeBuffered:
+	default:
+		return fmt.Errorf("unknown plugin.body_mode %q (want framed or buffered)", l.Plugin.BodyMode)
+	}
+	if l.Plugin.MaxBufferedBody < 0 {
+		return errors.New("plugin.max_buffered_body cannot be negative")
+	}
+	if l.Plugin.BodyMode != BodyModeBuffered {
+		if l.Plugin.MaxBufferedBody != 0 {
+			return errors.New("plugin.max_buffered_body requires plugin.body_mode buffered")
+		}
+	} else {
+		// One body mechanism per listener: buffered replaces framed streaming,
+		// overlap detection, holdback and SSE events. The other keys are not
+		// part of this release's schema, so they cannot be combined at all;
+		// the two keys that do exist are refused here.
+		if l.Plugin.BodyPolicy == "" {
+			return errors.New("plugin.body_mode buffered requires plugin.body_policy")
+		}
+		if l.Plugin.MutationPolicy == MutationPolicyReplace {
+			return errors.New("plugin.body_mode buffered cannot be combined with plugin.mutation_policy replace")
+		}
+		if l.Plugin.MaxBufferedBody == 0 {
+			l.Plugin.MaxBufferedBody = DefaultMaxBufferedBody
+		}
+		pages := l.Plugin.MaxMemoryPages
+		if pages == 0 {
+			pages = DefaultMaxMemoryPages
+		}
+		// Both windows hold one complete envelope: the IN window carries the
+		// body and the default state slot, the OUT window returns a replacement.
+		inCap, outCap := plan.BufferedWindow(l.Plugin.MaxBufferedBody)
+		need := int64(inCap) + int64(outCap)
+		available := int64(pages) * pageSize
+		if need > available {
+			return fmt.Errorf("plugin.max_buffered_body %d does not fit plugin.max_memory_pages %d: buffered IN+OUT windows need %d bytes but the guest is limited to %d",
+				l.Plugin.MaxBufferedBody, pages, need, available)
+		}
 	}
 	if l.Plugin.MaxHeaderBytes == 0 {
 		l.Plugin.MaxHeaderBytes = DefaultMaxHeaderBytes

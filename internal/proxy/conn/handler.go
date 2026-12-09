@@ -458,6 +458,10 @@ func sessionOptions(rl pruntime.ResolvedListener) session.Options {
 		InspectTimeout: pc.InspectTimeout,
 		IdleTimeout:    rl.Cfg.IdleTimeout,
 	}
+	if rl.Pipeline.Buffered {
+		o.BodyMode = session.BodyBuffered
+		o.MaxBufferedBody = rl.Pipeline.MaxBufferedBody
+	}
 	if o.MaxHeader <= 0 {
 		o.MaxHeader = config.DefaultMaxHeaderBytes
 	}
