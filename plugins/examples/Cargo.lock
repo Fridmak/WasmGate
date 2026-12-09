@@ -52,6 +52,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "secret_redact"
+version = "0.1.0"
+dependencies = [
+ "wg-common",
+]
+
+[[package]]
 name = "sni_guard"
 version = "0.1.0"
 dependencies = [

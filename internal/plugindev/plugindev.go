@@ -134,6 +134,10 @@ type Fixture struct {
 	// RoutePools is the host-side route table size used to validate route
 	// verdicts. It is zero unless the fixture exercises routing.
 	RoutePools int `json:"route_pools,omitempty"`
+	// BodyReplace adds whole-body replacement to the engine plan, so a guest
+	// declaring CapBodyReplace may return OUT section 11. It is valid only for
+	// request_body and response_body phases.
+	BodyReplace bool `json:"body_replace,omitempty"`
 	// Expect, when set, turns the run into a test: a difference is reported as
 	// an error that names every mismatched field.
 	Expect *Expect `json:"expect,omitempty"`
@@ -169,9 +173,10 @@ type Counters struct {
 
 // Expect is the optional expected result. Absent fields are not compared.
 type Expect struct {
-	Verdict  *ExpectVerdict `json:"verdict,omitempty"`
-	Mutation *[]byte        `json:"mutation,omitempty"`
-	State    *[]byte        `json:"state,omitempty"`
+	Verdict     *ExpectVerdict `json:"verdict,omitempty"`
+	Mutation    *[]byte        `json:"mutation,omitempty"`
+	BodyReplace *[]byte        `json:"body_replace,omitempty"`
+	State       *[]byte        `json:"state,omitempty"`
 }
 
 // ExpectVerdict is an expected verdict. JSON accepts "allow", "deny", a
@@ -229,18 +234,19 @@ type HeaderOp struct {
 	Value string `json:"value,omitempty"`
 }
 
-// Result is one validated guest call. Mutation and State are nil when the
-// guest omitted them and point to an empty slice when it emitted an explicitly
-// empty section. Elapsed is the guest execution time and the only
+// Result is one validated guest call. Mutation, BodyReplace and State are nil
+// when the guest omitted them and point to an empty slice when it emitted an
+// explicitly empty section. Elapsed is the guest execution time and the only
 // non-deterministic field.
 type Result struct {
-	Verdict   abi4.Verdict  `json:"verdict"`
-	Mutation  *[]byte       `json:"mutation,omitempty"`
-	State     *[]byte       `json:"state,omitempty"`
-	Spans     []Span        `json:"spans,omitempty"`
-	HeaderOps []HeaderOp    `json:"header_ops,omitempty"`
-	Elapsed   time.Duration `json:"elapsed"`
-	Discarded bool          `json:"discarded"`
+	Verdict     abi4.Verdict  `json:"verdict"`
+	Mutation    *[]byte       `json:"mutation,omitempty"`
+	BodyReplace *[]byte       `json:"body_replace,omitempty"`
+	State       *[]byte       `json:"state,omitempty"`
+	Spans       []Span        `json:"spans,omitempty"`
+	HeaderOps   []HeaderOp    `json:"header_ops,omitempty"`
+	Elapsed     time.Duration `json:"elapsed"`
+	Discarded   bool          `json:"discarded"`
 }
 
 // Run executes fixture against the module at wasmPath with DefaultLimits.
@@ -267,6 +273,12 @@ func RunWithLimits(ctx context.Context, wasmPath string, fixture Fixture, limits
 	phase, plan, err := planForPhase(fixture.Phase)
 	if err != nil {
 		return Result{}, err
+	}
+	if fixture.BodyReplace {
+		if plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) == 0 {
+			return Result{}, errors.New("plugindev: body_replace requires request_body or response_body")
+		}
+		plan |= abi4.InspectBodyReplace
 	}
 	if fixture.RoutePools < 0 {
 		return Result{}, errors.New("plugindev: route_pools must not be negative")
@@ -402,6 +414,11 @@ func runEvent(ctx context.Context, eng *abi4.Engine, fx Fixture, phase abi4.Phas
 		mutation := make([]byte, len(result.Mutation))
 		copy(mutation, result.Mutation)
 		res.Mutation = &mutation
+	}
+	if result.BodyReplacePresent {
+		replace := make([]byte, len(result.BodyReplace))
+		copy(replace, result.BodyReplace)
+		res.BodyReplace = &replace
 	}
 	if result.StatePresent {
 		state := make([]byte, len(result.State))
@@ -615,6 +632,11 @@ func (fx Fixture) check(res Result) error {
 	}
 	if fx.Expect.Mutation != nil {
 		if diff := compareBytes("mutation", *fx.Expect.Mutation, res.Mutation); diff != "" {
+			diffs = append(diffs, diff)
+		}
+	}
+	if fx.Expect.BodyReplace != nil {
+		if diff := compareBytes("body_replace", *fx.Expect.BodyReplace, res.BodyReplace); diff != "" {
 			diffs = append(diffs, diff)
 		}
 	}
