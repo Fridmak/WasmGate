@@ -87,6 +87,8 @@ Showcase со всеми плагинами: [`configs/showcase.yaml`](../../con
 | `body_policy` | пусто | `request`, `response` или `both`; в `headers` ограничивает соединение одним HTTP/1-обменом, в `http` применяется к каждому сообщению ([правила](plugins.md#политика-http-тела)) |
 | `max_body_bytes` | `1048576` | Максимальный заявленный `Content-Length` в любом направлении при `body_policy`; в `http` ограничивает каждое сообщение независимо от того, проверяет ли его body-политика, и проверяется до чтения тела |
 | `mutation_policy` | `none` | `replace` разрешает замену блоков тела без изменения длины; требуются `body_policy` и `CapMutation` у гостя |
+| `body_mode` | `framed` | `framed` стримит ограниченные блоки тела и пересылает каждый после его вердикта. `buffered` удерживает всё тело сообщения, отправляет одно body-событие и принимает замену тела целиком с пересчитанным ядром `Content-Length`; требуются `body_policy` и `CapBodyReplace` у гостя |
+| `max_buffered_body` | `32768` | Только для `buffered`: максимальное тело сообщения в любом направлении. Из него же ядро выводит размеры IN- и OUT-окон; значение, не помещающееся в `max_memory_pages`, отклоняется с ошибкой, называющей оба числа |
 | `head_policy` | `first` | Только `http`: `first` проверяет один head и без `body_policy` отдаёт соединение relay; `each` проверяет каждый запрос соединения |
 | `state_scope` | `message` | Только `http`: `message` сбрасывает состояние направления на каждом его head; `connection` хранит его до закрытия соединения |
 | `state_model` | `envelope` | Только `http`: `envelope` передаёт состояние в секциях ABI и возвращает инстанс гостя в пул после каждого вызова; `pinned` закрепляет один инстанс за соединением и требует `state_scope: connection` |
@@ -111,6 +113,18 @@ upgrade, CONNECT, `Expect`, информационные ответы и отв�
 один head и отдаёт соединение opaque relay, поэтому быстрый путь `splice`
 сохраняется. `route_pools` запрещён с `head_policy: each`; `state_model:
 pinned` требует `state_scope: connection`.
+
+`body_mode: buffered` требует `body_policy` и запрещён с
+`mutation_policy: replace`. Он также несовместим с `overlap_bytes > 0`,
+`holdback_bytes > 0`, `chunked: decode` и `sse: events`; этих ключей в текущем
+релизе нет, поэтому исключение структурное, а два существующих ключа
+проверяются при загрузке. `max_buffered_body` принимается только с `buffered`
+и по умолчанию равен 32 КиБ. Гость обязан экспортировать окна, достаточные для
+выведенных IN- и OUT-конвертов (`wg_buf_len >= inCap + outCap`,
+`wg_out_len >= outCap`); для буферного гостя используйте макрос Rust SDK
+`wg_v4_plugin_window!`. Буферный ответ ждёт всё тело, поэтому SSE и долгие
+выгрузки остаются на `framed`. См. [тела целиком в буферном
+режиме](plugins.md#тела-целиком-в-буферном-режиме).
 
 Для любого `data_mode` модуль обязан экспортировать ABI v4-контракт
 (`on_event`, `wg_abi`, `wg_caps`, `wg_buf_ptr`, `wg_buf_len`). L4-only модули

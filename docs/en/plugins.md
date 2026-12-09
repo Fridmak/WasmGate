@@ -141,6 +141,58 @@ plugin:
   not a warning. Do not use persisted Wasm globals as session state in
   `envelope` mode: pooled instances are reused across connections.
 
+## Buffered whole-message bodies
+
+`body_mode: buffered` makes one complete message body the unit of inspection.
+The kernel accumulates the whole body, dispatches exactly one `First | Last`
+body event, applies an optional `BodyReplace`, recomputes `Content-Length` and
+only then forwards the head and body. A guest sees the whole message, so it
+does not need cross-unit state, and the replacement may be shorter, equal or
+longer than the original.
+
+```yaml
+plugin:
+  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  data_mode: http
+  head_policy: each
+  body_policy: both
+  body_mode: buffered
+  max_buffered_body: 32768   # default 32 KiB; per message, both directions
+  hook_budget_per_conn: 250ms
+```
+
+- No body byte, and no head byte, is forwarded before the body event returns
+  its verdict. A deny, an invalid or oversize replacement, and a body above
+  `max_buffered_body` close the connection with zero bytes of the message at
+  the peer. A transport error before the declared end is also refused: a
+  buffered body is never forwarded partially.
+- The kernel rewrites `Content-Length` to the replacement length and forwards
+  every other head byte unchanged. Identity `Content-Length` framing is the
+  only supported framing in this mode; `Transfer-Encoding` is refused before
+  the body is read.
+- A listener has exactly one body mechanism. `buffered` cannot be combined
+  with `overlap_bytes > 0`, `holdback_bytes > 0`, `chunked: decode`,
+  `sse: events` or `mutation_policy: replace`; those keys do not exist in this
+  release, and the two that do are refused at load. `max_buffered_body` is
+  accepted only with `buffered`.
+- Memory is bounded per direction by `max_buffered_body` plus one replacement
+  buffer. The IN window is the larger of 40 KiB (the framed header minimum) and
+  `max_buffered_body + 4224`; the OUT window is `max_buffered_body + 4224`. The
+  guest must export `wg_buf_len >= inCap + outCap` and
+  `wg_out_len >= outCap`. `max_memory_pages` must cover both windows, otherwise
+  validation fails and names both numbers. The Rust SDK's
+  `wg_v4_plugin_window!` macro sizes both windows explicitly; the default
+  `wg_v4_plugin!` windows fit only small buffered bodies.
+- Buffering trades latency for atomicity: the request reaches the upstream
+  after its body arrives, and a buffered response is not streamed. SSE and
+  long downloads stay on `framed`. `body_mode` applies to both inspected
+  directions; use `body_policy` to select a direction.
+- `plugins/examples/secret_redact/` is the conformance guest: it masks declared
+  JSON string fields (`password`, `token`, `secret`, `api_key`,
+  `authorization`, `access_token`, `refresh_token`) in a whole body, preserves
+  the body length, and denies invalid JSON. Its `.wasm` is built with
+  `wg_v4_plugin_window!` for a 32 KiB message limit.
+
 ## Run a plugin locally
 
 `wasmgate plugin` executes one compiled module against JSON fixtures. It uses
@@ -171,11 +223,15 @@ A fixture names the phase and carries the event block as base64:
 
 `phase` is required and is one of `lifecycle`, `request_headers`,
 `request_body`, `response_headers`, `response_body` or `opaque`. `flags`,
-`state`, `conn` and `counters` are optional. When `headers` is present, `block`
-may be empty or hold only the start line; the runner appends the header lines
-before building the host index. `expect` compares the verdict and any listed
-mutation or state. `plugin test` prints `PASS` or `FAIL` per file and exits
-non-zero when any fixture fails.
+`state`, `conn` and `counters` are optional. A `request_body` or
+`response_body` fixture that exercises whole-body replacement sets
+`"body_replace": true`; the runner then adds the `InspectBodyReplace` plan bit
+and accepts OUT section 11 from a guest declaring `CapBodyReplace`. When
+`headers` is present, `block` may be empty or hold only the start line; the
+runner appends the header lines before building the host index. `expect`
+compares the verdict and any listed `mutation`, `body_replace` or `state`.
+`plugin test` prints `PASS` or `FAIL` per file and exits non-zero when any
+fixture fails.
 
 Keep one fixture directory per guest. The runner takes a single module and runs
 every file in the directory against it, so mixing guests in one directory
