@@ -307,6 +307,7 @@ wasmgate plugin run  --wasm plugins/rust/examples/http_guard/http_guard.wasm \
 wasmgate plugin test --wasm plugins/rust/examples/ipguard/ipguard.wasm \
                      --fixtures fixtures/
 wasmgate plugin new  my_guard --dir plugins
+wasmgate plugin new  my_go_guard --lang go --dir plugins
 ```
 
 A fixture names the phase and carries the event block as base64:
@@ -343,10 +344,12 @@ runner regression fixtures in `internal/plugindev/testdata/<guest>`.
 
 `plugin run --json` and `plugin test --json` print machine-readable results.
 `plugin new` copies the embedded template and refuses to overwrite an existing
-directory. Rust and the `wasm32-unknown-unknown` target are needed only to
-build the `.wasm`, not to run the tool. The template uses `wg-sdk 4.x` and is
-built and tested in this repository; its README lists the build and
-`cargo test` commands.
+directory. `--lang rust` (the default) copies the Rust template; `--lang go`
+copies the TinyGo template. Rust and the `wasm32-unknown-unknown` target, or
+TinyGo and its `wasm-unknown` target, are needed only to build the `.wasm`, not
+to run the tool. The templates use `wg-sdk 4.x` and the Go SDK respectively and
+are built and tested in this repository; their READMEs list the build and
+native-test commands.
 
 ## Write a plugin on the SDK
 
@@ -432,9 +435,42 @@ exports by hand.
 | `replace`, `replace_body`, `rewrite_body` | 11 body replace | `CapBodyReplace` |
 | `state` | 5 state | `CapStateOut` |
 
+### Go SDK
+
+`plugins/go/sdk` is the `wg` package for TinyGo guests. It is a separate Go
+module, imports only `unsafe`, owns the same 44 KiB IN and 4 KiB OUT windows as
+the Rust SDK, and adds no import to the module. A lifecycle policy registers
+hooks; an event policy registers one function and declares the capabilities it
+reads or writes:
+
+```go
+func init() { wg.Handle(inspect) }
+
+func inspect(ctx *wg.Ctx) wg.Verdict {
+	if _, ok := ctx.Headers().First([]byte("host")); !ok {
+		return wg.VerdictDeny
+	}
+	return wg.VerdictAllow
+}
+```
+
+| API | Purpose |
+|---|---|
+| `wg.Handle(policy[, wg.WithCaps(...)])` | Register an event policy and its capability bits |
+| `wg.OnAccept`, `wg.OnClose` | Register L4 lifecycle hooks |
+| `wg.Ctx` | `Phase`, `Body`, `Fresh`, `Overlap`, `Headers`, `StartLine`, `State`, `Conn`, `Counters`, `Out` |
+| `wg.Out` | `State`, `ReplaceSameLen`, `ReplaceBody`, `Allow`, `Deny` |
+| `wg.Matcher` | Allocation-free multi-pattern search: `Find`, `FindFrom`, `IsMatch`, `IsMatchCI`, `IsExactCI` |
+| `wg.JSONStrings` | String-literal iterator with escape handling, key flag and container depth |
+| `wg.Run` | Native policy test harness: no Wasm, no allocation |
+
+TinyGo has no macros, so the ABI exports stay in the guest package and forward
+to the SDK; `wasmgate plugin new NAME --lang go` generates the declarations.
+The same policy runs under plain `go test` through `wg.Run`.
+
 The SDK is a parsing library: it uses no WASI, socket, file, clock, or random
-source. A Go test reads the built template module and asserts that the import
-section is empty (`I7.1`, `A44`).
+source. A Go test reads the built reference guests, including the TinyGo
+ipguard, and asserts that their import sections are empty (`I7.1`, `A44`).
 
 The same policy function runs under `cargo test` through
 `wg_sdk::testing::run`, with a fake `Ctx` and a decoded `Outcome`:
@@ -463,13 +499,15 @@ fn allows_a_head() {
 ```
 
 `plugins/rust/template/` is the event starting point copied by
-`wasmgate plugin new`; it is built and tested in this repository.
+`wasmgate plugin new --lang rust`; it is built and tested in this repository.
 `plugins/rust/template-lifecycle/` is the L4 variant on `lifecycle!`; it is a
 standalone template, not a `plugin new` target.
 `plugins/rust/examples/secret_redact/` is the SDK-level conformance guest;
 `plugins/rust/examples/ipguard/` is the lifecycle guest on `lifecycle!`, and
 `plugins/rust/examples/http_body_guard/` keeps the raw `wg-common`
-implementation as the low-level reference.
+implementation as the low-level reference. `plugins/go/template/` is the
+`--lang go` template, and `plugins/go/examples/ipguard/` is the lifecycle
+example.
 
 Build and test the SDK and the guests:
 
@@ -483,6 +521,10 @@ cargo build --locked --workspace --release --target wasm32-unknown-unknown
 
 cd ../template-lifecycle
 cargo test --locked
+
+cd ../../go/sdk && go test ./...
+cd ../examples/ipguard && go test ./... &&
+    tinygo build -o ipguard.wasm -target=wasm-unknown -gc=leaking -no-debug .
 ```
 
 ## Sandbox and migration

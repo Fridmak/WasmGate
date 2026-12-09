@@ -15,27 +15,38 @@ import (
 // even one the SDK believes exists for a harmless runtime.
 func TestGuestsHaveNoImports(t *testing.T) {
 	t.Parallel()
+	eventExports := []string{
+		"wg_abi", "wg_caps", "wg_buf_ptr", "wg_buf_len", "wg_out_ptr", "wg_out_len", "on_event",
+	}
 	cases := []struct {
-		name     string
-		path     string
-		required bool
+		name      string
+		path      string
+		required  bool
+		exports   []string
+		forbidden []string
 	}{
 		{
 			name:     "secret_redact",
 			path:     filepath.Join("..", "..", "plugins", "rust", "examples", "secret_redact", "secret_redact.wasm"),
 			required: true,
+			exports:  eventExports,
 		},
 		{
 			name:     "template",
 			path:     filepath.Join("..", "..", "plugins", "rust", "template", "testdata", "template.wasm"),
 			required: false,
+			exports:  eventExports,
 		},
-	}
-	// Every ABI v4 guest exposes this surface, whether it is written on the SDK
-	// or on raw wg-common. Checking it proves the fixture is the built guest,
-	// not an empty or unrelated module with an empty import table.
-	wantExports := []string{
-		"wg_abi", "wg_caps", "wg_buf_ptr", "wg_buf_len", "wg_out_ptr", "wg_out_len", "on_event",
+		{
+			// The Go build is a lifecycle guest. It proves the TinyGo SDK adds
+			// no import and that a lifecycle-only module does not accidentally
+			// export the event surface, which the engine rejects.
+			name:      "go_ipguard",
+			path:      filepath.Join("..", "..", "plugins", "go", "examples", "ipguard", "ipguard.wasm"),
+			required:  true,
+			exports:   []string{"wg_abi", "wg_caps", "on_accept", "on_close"},
+			forbidden: []string{"on_event", "wg_buf_ptr", "wg_out_ptr"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -56,9 +67,14 @@ func TestGuestsHaveNoImports(t *testing.T) {
 			if len(imports) != 0 {
 				t.Fatalf("%s declares %d import(s), want none (I7.1/A44): %v", tc.path, len(imports), imports)
 			}
-			for _, name := range wantExports {
+			for _, name := range tc.exports {
 				if !exports[name] {
 					t.Errorf("%s does not export %q", tc.path, name)
+				}
+			}
+			for _, name := range tc.forbidden {
+				if exports[name] {
+					t.Errorf("%s exports %q, which its plan rejects", tc.path, name)
 				}
 			}
 		})

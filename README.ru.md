@@ -165,7 +165,10 @@ control-plane/         C# control plane и тесты
 plugins/rust/examples/  десять эталонных плагинов (Rust, готовые .wasm)
 plugins/rust/sdk/       крейт wg-sdk для политик ABI v4
 plugins/rust/template/  стартовая точка для wasmgate plugin new
-plugins/go/             зарезервировано под будущий Go SDK
+plugins/go/sdk/         пакет wg для политик на TinyGo
+plugins/go/examples/    lifecycle-гость ipguard (Go, готовый .wasm)
+plugins/go/template/    Go-стартовая точка для wasmgate plugin new --lang go
+plugins/conformance/    языко-независимые фикстуры политик
 configs/               пример и showcase-конфигурация
 deployments/           сценарии развёртывания, Dockerfile'ы, systemd, dev-сертификаты
 benchmarks/            сырой вывод бенчмарков

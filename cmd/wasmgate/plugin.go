@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"wasmgate/internal/plugindev"
+	gotemplate "wasmgate/plugins/go/template"
 	plugintemplate "wasmgate/plugins/rust/template"
 )
 
@@ -52,9 +53,9 @@ commands:
         run one .wasm on one JSON fixture
   wasmgate plugin test --wasm FILE --fixtures DIR [--json]
         run every *.json fixture in DIR and report pass/fail
-  wasmgate plugin new  NAME [--dir DIR]
-        create a guest project from the embedded template (default dir: plugins)
-`)
+  wasmgate plugin new  NAME [--lang rust|go] [--dir DIR]
+        create a guest project from the embedded template (default dir: plugins,
+        default language: rust)`)
 }
 
 func pluginRun(args []string, stdout, stderr io.Writer) int {
@@ -287,8 +288,8 @@ func fixtureFiles(dir string) ([]string, error) {
 }
 
 func pluginNew(args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: wasmgate plugin new NAME [--dir DIR]\n"
-	var name, dir string
+	const usage = "usage: wasmgate plugin new NAME [--lang rust|go] [--dir DIR]\n"
+	var name, dir, lang string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -306,6 +307,17 @@ func pluginNew(args []string, stdout, stderr io.Writer) int {
 			dir = strings.TrimPrefix(arg, "--dir=")
 		case strings.HasPrefix(arg, "-dir="):
 			dir = strings.TrimPrefix(arg, "-dir=")
+		case arg == "--lang" || arg == "-lang":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "plugin new: --lang requires a value")
+				return 1
+			}
+			lang = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--lang="):
+			lang = strings.TrimPrefix(arg, "--lang=")
+		case strings.HasPrefix(arg, "-lang="):
+			lang = strings.TrimPrefix(arg, "-lang=")
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(stderr, "plugin new: unknown flag %q\n%s", arg, usage)
 			return 1
@@ -325,6 +337,13 @@ func pluginNew(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "plugin new: %v\n", err)
 		return 1
 	}
+	if lang == "" {
+		lang = "rust"
+	}
+	if lang != "rust" && lang != "go" {
+		fmt.Fprintf(stderr, "plugin new: unsupported language %q; want rust or go\n", lang)
+		return 1
+	}
 	if dir == "" {
 		dir = "plugins"
 	}
@@ -336,13 +355,17 @@ func pluginNew(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "plugin new: %v\n", err)
 		return 1
 	}
-	if err := copyTemplate(target); err != nil {
+	if err := copyTemplate(target, lang); err != nil {
 		_ = os.RemoveAll(target) // #nosec G703 -- removes the partially written directory created above
 		fmt.Fprintf(stderr, "plugin new: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "created %s\n", target)
-	fmt.Fprintf(stdout, "next: cd %s && cargo build --release --target wasm32-unknown-unknown\n", target)
+	if lang == "go" {
+		fmt.Fprintf(stdout, "next: cd %s && tinygo build -o %s.wasm -target=wasm-unknown -gc=leaking -no-debug .\n", target, name)
+	} else {
+		fmt.Fprintf(stdout, "next: cd %s && cargo build --release --target wasm32-unknown-unknown\n", target)
+	}
 	return 0
 }
 
@@ -356,21 +379,39 @@ func validatePluginName(name string) error {
 	return nil
 }
 
-// copyTemplate writes the embedded template tree into dst. The caller removes
-// dst on error, so a partially written project never looks complete.
-func copyTemplate(dst string) error {
-	return fs.WalkDir(plugintemplate.FS, ".", func(path string, entry fs.DirEntry, err error) error {
+// copyTemplate writes the embedded template tree for lang into dst. The caller
+// removes dst on error, so a partially written project never looks complete.
+// The Rust template embeds its project at the filesystem root; the Go template
+// keeps it in files/ because the project is a Go module of its own.
+func copyTemplate(dst, lang string) error {
+	fsys, root, err := templateTree(lang)
+	if err != nil {
+		return err
+	}
+	return fs.WalkDir(fsys, root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if path == "." {
-			return nil
+		var rel string
+		if root == "." {
+			if path == "." {
+				return nil
+			}
+			rel = path
+		} else {
+			if path == root {
+				return nil
+			}
+			rel = strings.TrimPrefix(path, root+"/")
 		}
-		target := filepath.Join(dst, filepath.FromSlash(path))
+		if rel == "go.mod.tmpl" {
+			rel = "go.mod"
+		}
+		target := filepath.Join(dst, filepath.FromSlash(rel))
 		if entry.IsDir() {
 			return os.MkdirAll(target, 0o755) // #nosec G703 -- target is below the directory chosen by the user
 		}
-		data, err := fs.ReadFile(plugintemplate.FS, path)
+		data, err := fs.ReadFile(fsys, path)
 		if err != nil {
 			return err
 		}
@@ -379,6 +420,18 @@ func copyTemplate(dst string) error {
 		}
 		return os.WriteFile(target, data, 0o644) // #nosec G306,G703 -- template sources are readable project files
 	})
+}
+
+// templateTree selects the embedded tree for a language.
+func templateTree(lang string) (fs.FS, string, error) {
+	switch lang {
+	case "rust":
+		return plugintemplate.FS, ".", nil
+	case "go":
+		return gotemplate.FS, gotemplate.Root, nil
+	default:
+		return nil, "", fmt.Errorf("unsupported language %q; want rust or go", lang)
+	}
 }
 
 func writeJSON(w io.Writer, value any) error {

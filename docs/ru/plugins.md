@@ -311,6 +311,7 @@ wasmgate plugin run  --wasm plugins/rust/examples/http_guard/http_guard.wasm \
 wasmgate plugin test --wasm plugins/rust/examples/ipguard/ipguard.wasm \
                      --fixtures fixtures/
 wasmgate plugin new  my_guard --dir plugins
+wasmgate plugin new  my_go_guard --lang go --dir plugins
 ```
 
 Фикстура задаёт фазу и блок события в base64:
@@ -346,10 +347,12 @@ OUT-секцию 11 от гостя с `CapBodyReplace`. Поле `"overlap"` (b
 фикстуры гостя лежат рядом с ним (`plugins/rust/examples/<guest>/fixtures`), а
 регрессионные фикстуры раннера — в `internal/plugindev/testdata/<guest>`.
 `plugin new` копирует встроенный шаблон и отказывается перезаписывать
-существующий каталог. Rust и target `wasm32-unknown-unknown` нужны только для
-сборки `.wasm`, а не для запуска инструмента. Шаблон использует `wg-sdk 4.x`,
-собирается и тестируется в этом репозитории; команды сборки и `cargo test`
-перечислены в его README.
+существующий каталог. `--lang rust` (по умолчанию) копирует Rust-шаблон,
+`--lang go` — шаблон на TinyGo. Rust и target `wasm32-unknown-unknown` либо
+TinyGo и target `wasm-unknown` нужны только для сборки `.wasm`, а не для
+запуска инструмента. Шаблоны используют `wg-sdk 4.x` и Go SDK соответственно,
+собираются и тестируются в этом репозитории; команды сборки и нативных тестов
+перечислены в их README.
 
 ## Плагин на SDK
 
@@ -435,9 +438,42 @@ lifecycle-экспорта вручную.
 | `replace`, `replace_body`, `rewrite_body` | 11 body replace | `CapBodyReplace` |
 | `state` | 5 state | `CapStateOut` |
 
+### Go SDK
+
+`plugins/go/sdk` — пакет `wg` для гостей на TinyGo. Это отдельный Go-модуль:
+он импортирует только `unsafe`, держит те же статические окна IN 44 КиБ и OUT
+4 КиБ, что и Rust SDK, и не добавляет модулю ни одного импорта.
+Lifecycle-политика регистрирует хуки, event-политика — одну функцию и
+объявляет возможности, которые читает или пишет:
+
+```go
+func init() { wg.Handle(inspect) }
+
+func inspect(ctx *wg.Ctx) wg.Verdict {
+	if _, ok := ctx.Headers().First([]byte("host")); !ok {
+		return wg.VerdictDeny
+	}
+	return wg.VerdictAllow
+}
+```
+
+| API | Назначение |
+|---|---|
+| `wg.Handle(policy[, wg.WithCaps(...)])` | Регистрация event-политики и её cap-битов |
+| `wg.OnAccept`, `wg.OnClose` | Регистрация L4 lifecycle-хуков |
+| `wg.Ctx` | `Phase`, `Body`, `Fresh`, `Overlap`, `Headers`, `StartLine`, `State`, `Conn`, `Counters`, `Out` |
+| `wg.Out` | `State`, `ReplaceSameLen`, `ReplaceBody`, `Allow`, `Deny` |
+| `wg.Matcher` | Поиск по нескольким подстрокам без аллокаций: `Find`, `FindFrom`, `IsMatch`, `IsMatchCI`, `IsExactCI` |
+| `wg.JSONStrings` | Итератор строковых литералов с экранированием, признаком ключа и глубиной |
+| `wg.Run` | Нативный harness: политика без Wasm и без аллокаций |
+
+Макросов в Go нет, поэтому ABI-экспорты остаются в пакете гостя и
+переадресуются в SDK; `wasmgate plugin new NAME --lang go` генерирует эти
+объявления. Та же политика запускается обычным `go test` через `wg.Run`.
+
 SDK — библиотека разбора: она не использует WASI, сокеты, файлы, часы и
-генератор случайных чисел. Go-тест читает собранный модуль шаблона и
-проверяет, что секция импортов пуста (`I7.1`, `A44`).
+генератор случайных чисел. Go-тест читает собранные эталонные модули, включая
+ipguard на TinyGo, и проверяет, что их секции импортов пусты (`I7.1`, `A44`).
 
 Та же функция политики запускается под `cargo test` через
 `wg_sdk::testing::run` с фейковым `Ctx` и разобранным `Outcome`:
@@ -466,13 +502,14 @@ fn allows_a_head() {
 ```
 
 `plugins/rust/template/` — стартовая точка для событий, которую копирует
-`wasmgate plugin new`; она собирается и тестируется в этом репозитории.
-`plugins/rust/template-lifecycle/` — L4-вариант на `lifecycle!`; это отдельный
-шаблон, а не цель `plugin new`.
+`wasmgate plugin new --lang rust`; она собирается и тестируется в этом
+репозитории. `plugins/rust/template-lifecycle/` — L4-вариант на `lifecycle!`;
+это отдельный шаблон, а не цель `plugin new`.
 `plugins/rust/examples/secret_redact/` — эталонный гость уровня SDK;
 `plugins/rust/examples/ipguard/` — lifecycle-гость на `lifecycle!`, а
 `plugins/rust/examples/http_body_guard/` сохраняет реализацию на голом
-`wg-common` как низкоуровневый пример.
+`wg-common` как низкоуровневый пример. `plugins/go/template/` — шаблон для
+`--lang go`, `plugins/go/examples/ipguard/` — lifecycle-пример.
 
 Сборка и проверка SDK и гостей:
 
@@ -486,6 +523,10 @@ cargo build --locked --workspace --release --target wasm32-unknown-unknown
 
 cd ../template-lifecycle
 cargo test --locked
+
+cd ../../go/sdk && go test ./...
+cd ../examples/ipguard && go test ./... &&
+    tinygo build -o ipguard.wasm -target=wasm-unknown -gc=leaking -no-debug .
 ```
 
 ## Песочница и миграция

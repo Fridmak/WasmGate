@@ -1,0 +1,11 @@
+{
+  "name": "ipguard-allow-other-subnet",
+  "phase": "lifecycle",
+  "conn": {
+    "remote_ip": "10.1.2.98",
+    "remote_port": 443
+  },
+  "expect": {
+    "verdict": "allow"
+  }
+}

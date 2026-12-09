@@ -36,6 +36,13 @@ exports the `_ex` close hook because it is the only form that yields `conn_id`;
 the kernel calls `on_close_ex` when exported and `on_close` otherwise, never
 both.
 
+A reactor module built by TinyGo exports `_initialize`, and every exported
+function traps until it has been called once. The engine calls `_initialize`
+once per instance, before `wg_abi`, under the same load deadline as
+instantiation, and fails the load when the call traps. Modules without the
+export (the Rust guests) load unchanged. `_initialize` runs once per instance,
+never per event.
+
 | Bit | Capability | Use |
 |---|---|---|
 | 0 | `CapBlob` | All events |
