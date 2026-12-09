@@ -21,9 +21,11 @@ fn inspect(ctx: &mut Ctx<'_>) -> Verdict {
                 Verdict::DENY
             }
         }
-        Phase::RequestBody | Phase::ResponseHeaders | Phase::ResponseBody | Phase::Opaque => {
-            Verdict::DENY
-        }
+        Phase::RequestBody
+        | Phase::ResponseHeaders
+        | Phase::ResponseBody
+        | Phase::SseEvent
+        | Phase::Opaque => Verdict::DENY,
     }
 }
 

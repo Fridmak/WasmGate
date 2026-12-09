@@ -16,9 +16,11 @@
 //! fn inspect(ctx: &mut Ctx<'_>) -> Verdict {
 //!     match ctx.phase() {
 //!         Phase::RequestHeaders => Verdict::ALLOW,
-//!         Phase::RequestBody | Phase::ResponseHeaders | Phase::ResponseBody | Phase::Opaque => {
-//!             Verdict::DENY
-//!         }
+//!         Phase::RequestBody
+//!         | Phase::ResponseHeaders
+//!         | Phase::ResponseBody
+//!         | Phase::SseEvent
+//!         | Phase::Opaque => Verdict::DENY,
 //!     }
 //! }
 //! ```
