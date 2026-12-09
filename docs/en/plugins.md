@@ -34,6 +34,10 @@ capability bits, and wire layout, see the [ABI v4 contract](plugin-abi-v4.md).
   `idle_timeout: 0`, `once` and header-only listeners can resume Linux splice.
 - TLS termination provides plaintext. TLS passthrough provides encrypted
   records; do not use `headers` with passthrough SNI routing.
+- `alpn: [h2]` is accepted only where no HTTP/1 inspection runs. `headers` and
+  `http` refuse it at load, and an h2 connection on such a listener is closed
+  after the handshake. `once` and `stream` receive HTTP/2 as opaque bytes: they
+  see binary frames, not requests, so routing and verdicts apply to chunks.
 
 ## Execution budgets and connection lifetime
 
