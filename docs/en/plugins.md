@@ -182,7 +182,8 @@ plugin:
   `wg_out_len >= outCap`. `max_memory_pages` must cover both windows, otherwise
   validation fails and names both numbers. The Rust SDK's
   `wg_v4_plugin_window!` macro sizes both windows explicitly; the default
-  `wg_v4_plugin!` windows fit only small buffered bodies.
+  `wg_v4_plugin!` windows are too small for buffered mode because OUT must
+  hold a whole replacement.
 - Buffering trades latency for atomicity: the request reaches the upstream
   after its body arrives, and a buffered response is not streamed. SSE and
   long downloads stay on `framed`. `body_mode` applies to both inspected

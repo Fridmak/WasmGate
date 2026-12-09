@@ -55,9 +55,9 @@ state-бита. Опущенный state оставляет его без изм
 `wg_buf_len >= inCap + outCap` и `wg_out_len >= outCap`, а оба окна должны
 помещаться в `max_memory_pages`.
 Макрос Rust SDK `wg_v4_plugin_window!(caps, handler, in_len, out_len)` задаёт
-окна явно; `wg_v4_plugin!` сохраняет пару 44 КиБ / 4 КиБ для framed-гостей.
-`Event::whole_body()` возвращает всё тело буферного события, а
-`Output::body_replace(body)` пишет секцию 11.
+окна явно; `wg_v4_plugin!` сохраняет пару 44 КиБ / 4 КиБ для framed-гостей,
+которой недостаточно для буферной замены. `Event::whole_body()` возвращает всё
+тело буферного события, а `Output::body_replace(body)` пишет секцию 11.
 
 ## Фазы и флаги
 

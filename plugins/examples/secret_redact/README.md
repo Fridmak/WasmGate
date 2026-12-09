@@ -7,8 +7,11 @@ through OUT section 11. The kernel recomputes `Content-Length`.
 
 Masked keys: `password`, `token`, `secret`, `api_key`, `authorization`,
 `access_token`, `refresh_token` (case-insensitive). Only string values are
-masked; numbers, booleans, `null`, objects and arrays are left unchanged. A body
-that is not valid JSON or exceeds 32 KiB is denied.
+masked; numbers, booleans, `null`, objects and arrays are left unchanged. Keys
+are compared in their raw JSON spelling, so an escaped spelling such as
+`pass\u0077ord` is not recognized. This is a reference guest for the buffered
+ABI, not a general redaction policy engine. A body that is not valid JSON or
+exceeds 32 KiB is denied.
 
 The guest exports an 80 KiB IN window and a 40 KiB OUT window, which fit the
 kernel windows derived from `max_buffered_body: 32768`. Use the SDK macro

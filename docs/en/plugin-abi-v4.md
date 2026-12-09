@@ -53,8 +53,9 @@ OUT is `max_buffered_body + 4224`. The guest must export
 must fit `max_memory_pages`. The Rust
 SDK's `wg_v4_plugin_window!(caps, handler, in_len, out_len)` macro declares
 explicit windows; `wg_v4_plugin!` keeps the 44 KiB / 4 KiB pair for framed
-guests. `Event::whole_body()` returns the complete body of a buffered event and
-`Output::body_replace(body)` writes section 11.
+guests, which is too small for a buffered replacement. `Event::whole_body()`
+returns the complete body of a buffered event and `Output::body_replace(body)`
+writes section 11.
 
 ## Phases and flags
 
