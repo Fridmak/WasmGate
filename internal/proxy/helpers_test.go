@@ -228,17 +228,50 @@ func roundTrip(t *testing.T, addr string) net.Conn {
 
 // startWasmGateFull starts WasmGate with max_conns, F2 sliding-window
 // rate_limit and the example ipguard.wasm plugin enabled on the hot path.
+// wasmGateFeatures selects the optional listener features enabled on a
+// comparison target. The zero value is the bare L4 splice relay.
+type wasmGateFeatures struct {
+	rateLimit bool
+	plugin    bool
+}
+
 func startWasmGateFull(tb testing.TB, backend string) string {
 	tb.Helper()
+	return startWasmGateWith(tb, backend, wasmGateFeatures{rateLimit: true, plugin: true})
+}
+
+// startWasmGateRateLimit enables only the F2 rate limiter, so its cost can be
+// separated from the WASM plugin and from max_conns.
+func startWasmGateRateLimit(tb testing.TB, backend string) string {
+	tb.Helper()
+	return startWasmGateWith(tb, backend, wasmGateFeatures{rateLimit: true})
+}
+
+// startWasmGatePlugin enables only the ABI v4 lifecycle plugin, so its cost can
+// be separated from the rate limiter.
+func startWasmGatePlugin(tb testing.TB, backend string) string {
+	tb.Helper()
+	return startWasmGateWith(tb, backend, wasmGateFeatures{plugin: true})
+}
+
+// startWasmGateWith starts a listener with the requested features. The rate
+// limiter is configured with a high ceiling so that it never rejects traffic
+// during a benchmark; the point is the per-connection bookkeeping, not limiting.
+func startWasmGateWith(tb testing.TB, backend string, feat wasmGateFeatures) string {
+	tb.Helper()
 	cfg := validated(tb, edgeConfig([]string{backend}, func(lc *config.ListenerConfig) {
-		lc.MaxConns = 10000
-		lc.RateLimit = config.RateLimit{
-			Max:       1_000_000,
-			SubnetMax: 1_000_000,
-			Window:    time.Second,
+		if feat.rateLimit {
+			lc.MaxConns = 10000
+			lc.RateLimit = config.RateLimit{
+				Max:       1_000_000,
+				SubnetMax: 1_000_000,
+				Window:    time.Second,
+			}
 		}
-		lc.Plugin = config.PluginConfig{
-			Wasm: v4Lifecycle(0),
+		if feat.plugin {
+			lc.Plugin = config.PluginConfig{
+				Wasm: v4Lifecycle(0),
+			}
 		}
 	}))
 	return startServer(tb, NewServer(testLogger(), NewRuntime(cfg), nil))
@@ -322,9 +355,25 @@ func nginxHasStaticStream(versionOutput string) bool {
 }
 
 // startNginxStream launches a real nginx process configured with the L4 stream
-// module forwarding to backend. It skips tb when nginx, its stream module, or a
-// working start is unavailable on the host.
+// module forwarding to backend, using the stock stream buffer. It skips tb
+// when nginx, its stream module, or a working start is unavailable.
 func startNginxStream(tb testing.TB, backend string) string {
+	tb.Helper()
+	return startNginxStreamBuffer(tb, backend, 0)
+}
+
+// startNginxStream128K launches nginx with a 128 KiB stream buffer so that a
+// 64 KiB benchmark chunk crosses the proxy in one read and one write instead of
+// four. It is the comparable-buffer control for the splice path.
+func startNginxStream128K(tb testing.TB, backend string) string {
+	tb.Helper()
+	return startNginxStreamBuffer(tb, backend, 128<<10)
+}
+
+// startNginxStreamBuffer launches nginx with the given stream proxy buffer
+// size; zero keeps the packaged default. It skips tb when nginx, its stream
+// module, or a working start is unavailable.
+func startNginxStreamBuffer(tb testing.TB, backend string, buffer int) string {
 	tb.Helper()
 	bin, err := exec.LookPath("nginx")
 	if err != nil {
@@ -337,6 +386,10 @@ func startNginxStream(tb testing.TB, backend string) string {
 	dir := tb.TempDir()
 	addr := freeBindAddr(tb)
 
+	bufferLine := ""
+	if buffer > 0 {
+		bufferLine = fmt.Sprintf("        proxy_buffer_size %d;\n", buffer)
+	}
 	confPath := filepath.Join(dir, "nginx.conf")
 	conf := fmt.Sprintf(`%sdaemon off;
 worker_processes 2;
@@ -349,9 +402,9 @@ stream {
     server {
         listen %s;
         proxy_pass %s;
-    }
+%s    }
 }
-`, loadMod, dir, addr, backend)
+`, loadMod, dir, addr, backend, bufferLine)
 
 	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
 		tb.Fatalf("write nginx.conf: %v", err)
@@ -384,8 +437,24 @@ stream {
 }
 
 // startHAProxyTCP launches a real HAProxy process in L4 TCP mode forwarding to
-// backend. It skips tb when haproxy is missing or cannot start.
+// backend with the packaged defaults: one thread and a 16 KiB buffer. It skips
+// tb when haproxy is missing or cannot start.
 func startHAProxyTCP(tb testing.TB, backend string) string {
+	tb.Helper()
+	return startHAProxyTCPConfig(tb, backend, 0)
+}
+
+// startHAProxyTCP128K launches HAProxy with two threads and a 128 KiB channel
+// buffer, so a 64 KiB benchmark chunk fits in one read. It is the
+// comparable-buffer control for the splice path.
+func startHAProxyTCP128K(tb testing.TB, backend string) string {
+	tb.Helper()
+	return startHAProxyTCPConfig(tb, backend, 128<<10)
+}
+
+// startHAProxyTCPConfig launches HAProxy in TCP mode; buffer zero keeps the
+// packaged defaults. It skips tb when haproxy is missing or cannot start.
+func startHAProxyTCPConfig(tb testing.TB, backend string, buffer int) string {
 	tb.Helper()
 	bin, err := exec.LookPath("haproxy")
 	if err != nil {
@@ -394,9 +463,14 @@ func startHAProxyTCP(tb testing.TB, backend string) string {
 	dir := tb.TempDir()
 	addr := freeBindAddr(tb)
 
+	tuned := ""
+	if buffer > 0 {
+		tuned = fmt.Sprintf("    nbthread 2\n    tune.bufsize %d", buffer)
+	}
 	confPath := filepath.Join(dir, "haproxy.cfg")
 	conf := fmt.Sprintf(`global
     maxconn 4096
+%s
 
 defaults
     mode tcp
@@ -410,7 +484,7 @@ frontend fe
 
 backend be
     server s1 %s
-`, addr, backend)
+`, tuned, addr, backend)
 
 	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
 		tb.Fatalf("write haproxy.cfg: %v", err)
