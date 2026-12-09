@@ -55,9 +55,8 @@ cd plugins/rust/sdk
 cargo test --locked
 ```
 
-The Rust toolchain and target are pinned in `rust-toolchain.toml`. The
-`ipguard/tinygo` source is an alternative lifecycle example; it is not used
-to build the committed Rust artifact. See the [ABI contract](../../docs/en/plugin-abi-v4.md),
+The Rust toolchain and target are pinned in `rust-toolchain.toml`. See the
+[ABI contract](../../docs/en/plugin-abi-v4.md),
 the plugin guides ([EN](../../docs/en/plugins.md), [RU](../../docs/ru/plugins.md)) and
 the v1–v3 migration guide ([EN](../../docs/en/migration-to-v4.md),
 [RU](../../docs/ru/migration-to-v4.md)).
