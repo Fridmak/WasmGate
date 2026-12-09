@@ -27,7 +27,7 @@ dependencies = [
 name = "ipguard"
 version = "0.1.0"
 dependencies = [
- "wg-common",
+ "wg-sdk",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ boundary.
 
 | Guest | Mode | Demonstrates |
 |---|---|---|
-| `ipguard` | L4, omit `data_mode` | Accept/deny and close hooks |
+| `ipguard` | L4, omit `data_mode` | Accept/deny and close hooks on `wg-sdk::lifecycle!` |
 | `http_guard` | `headers` | Indexed method/path/headers and public demo Basic credentials |
 | `http_headers_guard` | `headers` | Request-head validation and a path policy |
 | `http_body_guard` | `headers`, `body_policy: both`, `mutation_policy: replace` | Cross-chunk request state and same-length response replacement |
@@ -24,10 +24,11 @@ boundary.
 OUT contract; it is not a JSON or secret-redaction implementation. Opaque
 `stream` guests do not mutate traffic. `once` can see incomplete messages.
 
-Most guests use the raw `wg-common` bindings. `secret_redact` is the
-SDK-level reference: it uses `wg-sdk` (`plugins/rust/sdk/`) for the policy context,
-effect writer, matcher and JSON string scanner. The template copied by
-`wasmgate plugin new` is also on `wg-sdk`.
+Most guests use the raw `wg-common` bindings. The SDK-level references are
+`secret_redact` (event policy with the effect writer, matcher and JSON scanner),
+`ipguard` (lifecycle policy with `wg_sdk::lifecycle!`) and the template copied by
+`wasmgate plugin new`. `plugins/rust/template-lifecycle/` is the standalone L4
+template.
 
 ## Build and update the prebuilt guests
 
@@ -39,7 +40,7 @@ bytes.
 
 ```bash
 cd plugins/rust/examples
-cargo test --locked -p wg-common -p secret_redact
+cargo test --locked -p wg-common -p secret_redact -p ipguard
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 for guest in */*.wasm; do
   cp "target/wasm32-unknown-unknown/release/${guest##*/}" "$guest"

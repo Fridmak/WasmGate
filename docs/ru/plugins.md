@@ -374,10 +374,48 @@ fn handle(ctx: &mut Ctx<'_>) -> Verdict {
 `Phase` — это enum ABI, реэкспортированный SDK: новая фаза контракта ломает
 исчерпывающий `match` в политике, а не молча пропускается.
 
+L4-листенер использует `lifecycle!` вместо `plugin!`, с одной политикой на оба
+хука:
+
+```rust
+use wg_sdk::{lifecycle, Hook, LifecycleCtx, Verdict};
+
+lifecycle!(guard);
+
+fn guard(ctx: LifecycleCtx) -> Verdict {
+    match ctx.phase {
+        Hook::Accept if ctx.peer.as_ipv4().is_some_and(|ip| ip[3] == 99) => Verdict::DENY,
+        Hook::Accept | Hook::Close => Verdict::ALLOW,
+    }
+}
+```
+
+`lifecycle!` объявляет `CapLifecycle`, экспортирует `wg_abi`, `wg_caps`,
+`on_accept` и `on_close_ex` и ставит panic handler. `on_accept` сохраняет
+соединение только при `ALLOW`; любой ненулевой вердикт его закрывает. Вердикт
+close игнорируется. `Hook` показывает, какой хук работает, поэтому один
+исчерпывающий `match` обслуживает оба. `LifecycleCtx` содержит `conn_id`,
+`peer`, `rx_bytes`, `tx_bytes` и `phase`. `PeerAddr` разбирает слова
+`ip_hi`/`ip_lo`, превращает IPv4-mapped форму в `V4` и реализует `Display`.
+У `on_accept` в ABI v4 нет идентификатора соединения, поэтому на
+`Hook::Accept` поле `conn_id` равно `0`; исходный порт `LifecycleCtx` тоже не
+отдаёт.
+
+SDK экспортирует `on_close_ex`, а не `on_close`: только форма `_ex` передаёт
+`conn_id`. Ядро принимает любой из двух хуков и вызывает ровно один. В одном
+крейте используйте либо `plugin!`, либо `lifecycle!`: каждый экспортирует
+метаданные и panic handler. Модулю, которому нужны и L4 lifecycle, и L7
+события, придётся объявить метаданные через `wg_v4_metadata!` и написать два
+lifecycle-экспорта вручную.
+
 | API | Назначение |
 |---|---|
 | `plugin!(caps, policy[, in_len, out_len])` | Экспорты, panic handler, окна IN/OUT |
+| `lifecycle!([caps,] policy)` | `CapLifecycle`, `on_accept`, `on_close_ex`, panic handler |
 | `Ctx` | `phase()`, `flags()`, `body()`, `fresh()`, `overlap()`, `payload()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `LifecycleCtx` | `conn_id`, `peer`, `rx_bytes`, `tx_bytes`, `phase` |
+| `PeerAddr` | `from_words`, `is_ipv4`, `octets`, `as_ipv4`, `Display`; IPv4-mapped и IPv6 |
+| `Hook` | `Accept`, `Close` |
 | `Payload` | `overlap()`, `fresh()`, `byte()`, `find()`, `find_ci()`, `contains()`; поиск через границу overlap |
 | `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `state`, `allow`, `deny` |
 | `Verdict` | `ALLOW`, `DENY`, `route(index)` |
@@ -423,9 +461,12 @@ fn allows_a_head() {
 }
 ```
 
-`plugins/rust/template/` — стартовая точка, которую копирует `wasmgate plugin new`;
-она собирается и тестируется в этом репозитории.
+`plugins/rust/template/` — стартовая точка для событий, которую копирует
+`wasmgate plugin new`; она собирается и тестируется в этом репозитории.
+`plugins/rust/template-lifecycle/` — L4-вариант на `lifecycle!`; это отдельный
+шаблон, а не цель `plugin new`.
 `plugins/rust/examples/secret_redact/` — эталонный гость уровня SDK;
+`plugins/rust/examples/ipguard/` — lifecycle-гость на `lifecycle!`, а
 `plugins/rust/examples/http_body_guard/` сохраняет реализацию на голом
 `wg-common` как низкоуровневый пример.
 
@@ -436,8 +477,11 @@ cd plugins/rust/sdk
 cargo test --locked
 
 cd ../examples
-cargo test --locked -p wg-common -p secret_redact
+cargo test --locked -p wg-common -p secret_redact -p ipguard
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
+
+cd ../template-lifecycle
+cargo test --locked
 ```
 
 ## Песочница и миграция

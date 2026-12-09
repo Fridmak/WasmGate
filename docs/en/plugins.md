@@ -372,10 +372,47 @@ fn handle(ctx: &mut Ctx<'_>) -> Verdict {
 makes an exhaustive policy match fail to compile instead of silently skipping
 the event.
 
+An L4 listener uses `lifecycle!` instead of `plugin!`, with one policy for both
+hooks:
+
+```rust
+use wg_sdk::{lifecycle, Hook, LifecycleCtx, Verdict};
+
+lifecycle!(guard);
+
+fn guard(ctx: LifecycleCtx) -> Verdict {
+    match ctx.phase {
+        Hook::Accept if ctx.peer.as_ipv4().is_some_and(|ip| ip[3] == 99) => Verdict::DENY,
+        Hook::Accept | Hook::Close => Verdict::ALLOW,
+    }
+}
+```
+
+`lifecycle!` declares `CapLifecycle`, exports `wg_abi`, `wg_caps`, `on_accept`
+and `on_close_ex`, and installs the panic handler. `on_accept` keeps the
+connection only on `ALLOW`; any nonzero verdict denies it. The close verdict is
+ignored. `Hook` says which hook is running, so one exhaustive `match` serves
+both. `LifecycleCtx` carries `conn_id`, `peer`, `rx_bytes`, `tx_bytes` and
+`phase`. `PeerAddr` decodes the `ip_hi`/`ip_lo` words, unwraps the IPv4-mapped
+form into `V4`, and implements `Display`. `on_accept` has no connection id in
+ABI v4, so `conn_id` is `0` on `Hook::Accept`; the source port is not exposed by
+`LifecycleCtx` either.
+
+The SDK exports `on_close_ex`, not `on_close`: it is the only close hook that
+carries `conn_id`. The kernel accepts either hook and calls exactly one. Use
+either `plugin!` or `lifecycle!` in a crate, not both, because each exports the
+metadata and panic handler; a module that needs both L4 lifecycle and L7 events
+declares its metadata with `wg_v4_metadata!` and writes the two lifecycle
+exports by hand.
+
 | API | Purpose |
 |---|---|
 | `plugin!(caps, policy[, in_len, out_len])` | Exports, panic handler, IN/OUT windows |
+| `lifecycle!([caps,] policy)` | `CapLifecycle`, `on_accept`, `on_close_ex`, panic handler |
 | `Ctx` | `phase()`, `flags()`, `body()`, `fresh()`, `overlap()`, `payload()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `LifecycleCtx` | `conn_id`, `peer`, `rx_bytes`, `tx_bytes`, `phase` |
+| `PeerAddr` | `from_words`, `is_ipv4`, `octets`, `as_ipv4`, `Display`; IPv4-mapped and IPv6 |
+| `Hook` | `Accept`, `Close` |
 | `Payload` | `overlap()`, `fresh()`, `byte()`, `find()`, `find_ci()`, `contains()`, searching across the overlap boundary |
 | `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `state`, `allow`, `deny` |
 | `Verdict` | `ALLOW`, `DENY`, `route(index)` |
@@ -421,10 +458,14 @@ fn allows_a_head() {
 }
 ```
 
-`plugins/rust/template/` is the starting point copied by `wasmgate plugin new`; it
-is built and tested in this repository. `plugins/rust/examples/secret_redact/` is
-the SDK-level conformance guest; `plugins/rust/examples/http_body_guard/` keeps the
-raw `wg-common` implementation as the low-level reference.
+`plugins/rust/template/` is the event starting point copied by
+`wasmgate plugin new`; it is built and tested in this repository.
+`plugins/rust/template-lifecycle/` is the L4 variant on `lifecycle!`; it is a
+standalone template, not a `plugin new` target.
+`plugins/rust/examples/secret_redact/` is the SDK-level conformance guest;
+`plugins/rust/examples/ipguard/` is the lifecycle guest on `lifecycle!`, and
+`plugins/rust/examples/http_body_guard/` keeps the raw `wg-common`
+implementation as the low-level reference.
 
 Build and test the SDK and the guests:
 
@@ -433,8 +474,11 @@ cd plugins/rust/sdk
 cargo test --locked
 
 cd ../examples
-cargo test --locked -p wg-common -p secret_redact
+cargo test --locked -p wg-common -p secret_redact -p ipguard
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
+
+cd ../template-lifecycle
+cargo test --locked
 ```
 
 ## Sandbox and migration
