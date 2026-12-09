@@ -10,15 +10,15 @@ import (
 	"wasmgate/internal/plugin/abi4/plan"
 )
 
-// ContentLength reads the identity framing of one parsed head. A missing
+// contentLength reads the identity framing of one parsed head. A missing
 // Content-Length and a declared zero length are different and reported
 // separately.
 //
 // The header index must come from envelope.SplitHeaders or
-// envelope.SplitResponseHeaders for block. ContentLength returns ErrFraming
+// envelope.SplitResponseHeaders for block. contentLength returns ErrFraming
 // for Transfer-Encoding, Upgrade, Expect, a duplicate Content-Length or a
 // value that is not a decimal int64.
-func ContentLength(block []byte, headers []envelope.Ent) (length int64, present bool, err error) {
+func contentLength(block []byte, headers []envelope.Ent) (length int64, present bool, err error) {
 	length, present, chunked, err := bodyHeaders(block, headers)
 	if err != nil {
 		return 0, false, err

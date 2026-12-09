@@ -61,7 +61,7 @@ func TestContentLength(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, present, err := ContentLength(head, index[:n])
+			got, present, err := contentLength(head, index[:n])
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && (got != tc.length || present != tc.present)) {
 				t.Fatalf("ContentLength = (%d, %v, %v), want (%d, %v, %v)",
 					got, present, err, tc.length, tc.present, tc.wantErr)
