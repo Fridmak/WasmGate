@@ -70,7 +70,9 @@ fn request_head(event: &v4::Event<'_>) -> bool {
             || headers
                 .first(b"Host")
                 .is_some_and(|v| !wg::trim_ascii(v).is_empty()))
-        && headers.first(b"Transfer-Encoding").is_none()
+        // Framing is the kernel's job: it validates Transfer-Encoding and
+        // decodes chunked bodies before the guest sees a unit. Re-checking TE
+        // here would reject a listener that opted into chunked: decode.
         && headers.count(b"Content-Length") <= 1
         && headers
             .first(b"Content-Length")
