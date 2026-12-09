@@ -52,7 +52,7 @@ mod state;
 pub mod testing;
 mod verdict;
 
-pub use ctx::{Ctx, Headers, HeadersIter};
+pub use ctx::{Ctx, Headers, HeadersIter, Payload};
 pub use matcher::{Match, Matcher, Matches};
 pub use out::{Out, OutError};
 pub use state::{Bytes, State, StateError};

@@ -45,6 +45,8 @@ pub struct Test<'a> {
     pub flags: Flags,
     /// Payload body.
     pub body: &'a [u8],
+    /// Already-forwarded body prefix, presented as IN section 7.
+    pub overlap: &'a [u8],
     /// Header pairs, compared case-insensitively like the host index.
     pub headers: &'a [(&'a [u8], &'a [u8])],
     /// Request line for `Phase::RequestHeaders`.
@@ -73,6 +75,7 @@ impl<'a> Test<'a> {
             phase,
             flags: Flags::NONE,
             body,
+            overlap: &[],
             headers: &[],
             request_line: None,
             response_line: None,
@@ -88,6 +91,12 @@ impl<'a> Test<'a> {
     /// Sets the event flags.
     pub fn with_flags(mut self, flags: Flags) -> Self {
         self.flags = flags;
+        self
+    }
+
+    /// Sets the already-forwarded overlap prefix.
+    pub fn with_overlap(mut self, overlap: &'a [u8]) -> Self {
+        self.overlap = overlap;
         self
     }
 
@@ -145,6 +154,7 @@ where
         phase,
         flags,
         body,
+        overlap,
         headers,
         request_line,
         response_line,
@@ -160,6 +170,7 @@ where
         phase,
         flags,
         body,
+        overlap,
         Headers::from_pairs(headers),
         request_line,
         response_line,
