@@ -48,7 +48,7 @@ run() { echo "==> $1"; shift; "$@"; }
 
 want() {
   name=$1 scope=$2 flag=$3
-  if [ "$SPECIFIC" -eq 1 ]; then [ "$flag" -eq 1 ]; return $?; fi
+  if [ "$SPECIFIC" -gt 0 ]; then [ "$flag" -eq 1 ]; return $?; fi
   if [ "$scope" = Go ] && [ "$GO" -eq 1 ]; then return 0; fi
   if [ "$scope" = DotNet ] && [ "$DOTNET" -eq 1 ]; then return 0; fi
   return 1
