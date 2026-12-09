@@ -1,6 +1,6 @@
 # Plugins (ABI v4)
 
-WasmGate runs L4 lifecycle and L7 plugins through `wazero`. All ten prebuilt
+WasmGate runs L4 lifecycle and L7 plugins through `wazero`. All eleven prebuilt
 [reference guests](../../plugins/rust/examples/README.md) use ABI v4. The loader
 rejects legacy modules; there is no v3 runtime or fallback. For exports,
 capability bits, and wire layout, see the [ABI v4 contract](plugin-abi-v4.md).
