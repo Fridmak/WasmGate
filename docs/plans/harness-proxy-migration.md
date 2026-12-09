@@ -1239,6 +1239,94 @@ refused by the loader, not at runtime.
 
 ---
 
+### P7c. Lifecycle hooks in the author SDK
+
+**Goal.** Remove the second API. Today a lifecycle guest (`ipguard`) is written against raw `wg-common`, while
+event policies use `wg-sdk`. The SDK must cover `on_accept` and `on_close`.
+
+**Non-goals.** No ABI change. No new host capability. `on_close` exactly-once pairing stays a kernel property.
+
+**Files.**
+- `plugins/rust/sdk/src/lifecycle.rs` (new): `lifecycle!` macro, `LifecycleCtx`, `PeerAddr`, `Hook`.
+- `plugins/rust/sdk/src/lib.rs`: re-exports.
+- `plugins/rust/examples/ipguard/src/lib.rs`: rewritten on the SDK; same behaviour.
+- `plugins/rust/examples/ipguard/ipguard.wasm`: rebuilt.
+- `plugins/rust/template/`: lifecycle variant.
+- Docs (en and ru): `plugins.md`, `plugin-abi-v4.md`.
+
+**Invariants and enforcers.**
+- I7c.1: the macro exports `wg_abi`, `wg_caps` with `CapLifecycle`, `on_accept` and `on_close`; no `on_event`.
+- I7c.2: `PeerAddr` decodes the IPv4-mapped form the kernel sends and a native IPv6 pair; the guest never does
+  128-bit arithmetic by hand.
+- I7c.3: the produced module still has zero imports (existing `imports_test.go`).
+- I7c.4: `on_close` runs exactly once per accepted connection; the SDK only provides the body, the kernel keeps the
+  pairing.
+
+**Risks.** `on_close_ex` exists in the ABI; the SDK exports one close symbol and documents which one the kernel
+prefers. A guest that needs the extended counters uses `CloseCtx`, not a second export.
+
+**Test plan.**
+- Native: IPv4-mapped and IPv6 decoding, boundary octets 0 and 255, allow/deny table.
+- Import section: `ipguard.wasm` still has none.
+- Behaviour: the Rust `ipguard` and the Go `ipguard` (P8) agree on the shared conformance fixtures.
+
+**Acceptance.**
+- A53: `ipguard` compiles against `wg-sdk` only; no direct `wg-common` call remains in the guest.
+- A54: IPv4-mapped and IPv6 peers decode to the same address the kernel encoded, covered by a table test.
+- A55: `ipguard.wasm` has zero imports and the same allow/deny matrix as before the rewrite.
+
+---
+
+### P8. Second language: Go through TinyGo
+
+**Goal.** Prove the ABI is language-independent and give Go authors the same primitives as Rust authors, without
+WASI and without a host runtime.
+
+**Split.**
+- **P8a (done):** `plugins/` is grouped by language: `plugins/rust/{examples,sdk,template}` and `plugins/go/`.
+  A pure move; `.wasm` blobs are bit-identical and the golden corpus is unchanged.
+- **P8b:** the Go SDK, the reactor entry point and cross-language conformance.
+
+**Measured facts (2026-12-09).** TinyGo 0.45.0, `-target=wasm-unknown`, produces an 890-byte `ipguard` with zero
+imports. It traps until the kernel calls the exported `_initialize`; with that call `wg_abi` returns 1024. The
+kernel therefore calls `_initialize` once per instance when the module exports it.
+
+**Files.**
+- `internal/plugin/abi4/engine/load.go`: optional `_initialize` call after instantiation, bounded by the load
+  deadline; an error fails the load.
+- `plugins/go/sdk/` (new module): package `wg` with `Ctx`, `Out`, `Verdict`, `Matcher`, `JSONStrings`, static
+  event and output buffers, lifecycle helpers.
+- `plugins/go/examples/ipguard/`: lifecycle guest on the SDK, built with TinyGo, `.wasm` committed.
+- `plugins/go/template/`: starting point for `wasmgate plugin new --lang go`.
+- `plugins/conformance/<case>/`: language-neutral fixtures, run against the Rust and the Go build of the same
+  policy.
+- `internal/plugindev/imports_test.go`: the Go artifact joins the zero-import table.
+- `cmd/wasmgate/plugin.go`: `--lang rust|go`, default `rust`.
+- Docs (en and ru).
+
+**Invariants and enforcers.**
+- I8.1: the kernel calls `_initialize` only when exported, once per instance, inside the load deadline. Enforced by
+  `load.go` and a test module that records the call.
+- I8.2: a Go guest has zero imports. Enforced by the import-section parser, not by a build flag.
+- I8.3: the Go SDK allocates nothing in the hot path; buffers are package-level arrays.
+- I8.4: neither language is privileged: the same fixture file produces the same verdict on both builds.
+
+**Risks.**
+- TinyGo runtime size. Mitigation: measured at 890 bytes for lifecycle; documented ceiling for body policies.
+- Go has no macros, so export boilerplate cannot be generated. Mitigation: SDK-provided static buffers and a
+  ten-line export block, shown in the template so nobody writes it by hand.
+- Reproducibility: local rebuilds of some Rust guests differ from the committed bytes even on the base commit.
+  Mitigation: CI is the source of truth for artifacts; the move was verified to change nothing.
+
+**Acceptance.**
+- A56: a Go guest loads and answers after `_initialize`; a module without the export is unaffected.
+- A57: `ipguard.wasm` (Go) is ≤ 4 KiB and has zero imports.
+- A58: Rust and Go `ipguard` return identical verdicts on every conformance fixture.
+- A59: the SDK's hot path performs zero allocations, proven by a native benchmark.
+- A60: `wasmgate plugin new --lang go` produces a project that builds with TinyGo and passes one fixture.
+
+---
+
 ### Follow-up after P6 (not in this release)
 
 **Routing rung 3: per-exchange routing.** Each request on a connection may select a different pool. Requires connection-per-request semantics, re-dial per request, no keep-alive reuse across pools, one upstream per exchange, and its own invariants, tests and issue. Until it ships, `route_pools` with `head_policy: each` is refused.
@@ -1257,6 +1345,8 @@ P0 ──┬── P1  (budget default, lifetime, accept rate, metrics)
      └── P5 (ConnInfo, counters, rung 2) ── P6 (ALPN, h2)
 
 P7 (SDK, local runner, template) runs in parallel from P2b onwards; every phase that adds a kind adds a primitive.
+P8a (plugin tree split by language) is a pure move and blocks P8b (Go SDK and cross-language conformance).
+P7c (lifecycle in the Rust SDK) and P8b touch disjoint directories and can run together.
 ```
 
 - Blocking: P0 blocks everything. P2a blocks P2b. P1 blocks P2b (budget decorator). P2b blocks P2c and P2d. P2c
