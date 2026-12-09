@@ -30,6 +30,7 @@ const (
 	PhaseResponseHeaders = "response_headers"
 	PhaseResponseBody    = "response_body"
 	PhaseOpaque          = "opaque"
+	PhaseSSEEvent        = "sse_event"
 )
 
 const (
@@ -334,6 +335,8 @@ func planForPhase(name string) (abi4.Phase, abi4.Plan, error) {
 		return abi4.PhaseResponseBody, abi4.InspectResponseHeaders | abi4.InspectResponseBody, nil
 	case PhaseOpaque:
 		return abi4.PhaseOpaqueStream, abi4.InspectOpaqueStream, nil
+	case PhaseSSEEvent:
+		return abi4.PhaseSSEEvent, abi4.InspectResponseHeaders | abi4.InspectSSEEvents, nil
 	case "":
 		return 0, 0, errors.New("plugindev: fixture phase is required")
 	default:
@@ -473,6 +476,8 @@ func parseFlags(names []string, phase abi4.Phase) (abi4.Flags, error) {
 		case abi4.PhaseRequestHeaders, abi4.PhaseResponseHeaders:
 			return abi4.FlagFirst | abi4.FlagLast, nil
 		case abi4.PhaseRequestBody, abi4.PhaseResponseBody:
+			return abi4.FlagFirst | abi4.FlagLast, nil
+		case abi4.PhaseSSEEvent:
 			return abi4.FlagFirst | abi4.FlagLast, nil
 		case abi4.PhaseOpaqueStream:
 			return abi4.FlagFirst | abi4.FlagClientToServer, nil

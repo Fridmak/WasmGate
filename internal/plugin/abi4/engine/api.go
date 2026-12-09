@@ -33,6 +33,7 @@ const (
 	PhaseResponseHeaders = plan.PhaseResponseHeaders
 	PhaseResponseBody    = plan.PhaseResponseBody
 	PhaseOpaqueStream    = plan.PhaseOpaqueStream
+	PhaseSSEEvent        = plan.PhaseSSEEvent
 
 	FlagFirst          = plan.FlagFirst
 	FlagLast           = plan.FlagLast
@@ -46,6 +47,7 @@ const (
 	InspectResponseBody    = plan.InspectResponseBody
 	InspectOpaqueStream    = plan.InspectOpaqueStream
 	InspectLifecycle       = plan.InspectLifecycle
+	InspectSSEEvents       = plan.InspectSSEEvents
 	InspectBodyReplace     = plan.InspectBodyReplace
 
 	CapBlob        = plan.CapBlob
@@ -59,6 +61,7 @@ const (
 	CapLifecycle   = plan.CapLifecycle
 
 	CapRateCounters = plan.CapRateCounters
+	CapSSEEvents    = plan.CapSSEEvents
 	CapBodyReplace  = plan.CapBodyReplace
 
 	VerdictAllow = plan.VerdictAllow

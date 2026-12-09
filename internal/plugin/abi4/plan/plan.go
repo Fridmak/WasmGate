@@ -17,6 +17,10 @@ const (
 	PhaseResponseHeaders Phase = 3
 	PhaseResponseBody    Phase = 4
 	PhaseOpaqueStream    Phase = 5
+	// PhaseSSEEvent carries one complete text/event-stream event from the
+	// response direction. It is emitted only for a listener that opts into
+	// sse: events and a guest that declares CapSSEEvents.
+	PhaseSSEEvent Phase = 6
 )
 
 // Flags describes event boundaries, truncation, and opaque-stream direction.
@@ -45,10 +49,14 @@ const (
 	// InspectLifecycle enables the L4 on_accept/on_close hooks. It is valid
 	// alone for a connection-level listener; it does not use the envelope.
 	InspectLifecycle
+	// InspectSSEEvents dispatches one event per text/event-stream event of the
+	// response body. It requires InspectResponseHeaders and excludes
+	// InspectResponseBody and whole-body replacement.
+	InspectSSEEvents Plan = 1 << 6
 	// InspectBodyReplace allows a guest to return the complete replacement
 	// body of the current message. It requires a body phase, is valid only
 	// with body_mode buffered, and occupies bit 7 (128), the last bit of the
-	// uint8 plan. Bit 6 (64) is reserved for the SSE-events plan.
+	// uint8 plan.
 	InspectBodyReplace Plan = 1 << 7
 )
 
@@ -57,7 +65,7 @@ func (p Plan) HasLifecycle() bool { return p&InspectLifecycle != 0 }
 
 // HasEventPhases reports whether the plan enables any on_event phase.
 func (p Plan) HasEventPhases() bool {
-	return p&(InspectRequestHeaders|InspectRequestBody|InspectResponseHeaders|InspectResponseBody|InspectOpaqueStream) != 0
+	return p&(InspectRequestHeaders|InspectRequestBody|InspectResponseHeaders|InspectResponseBody|InspectOpaqueStream|InspectSSEEvents) != 0
 }
 
 // Has reports whether the plan contains phase.
@@ -73,6 +81,8 @@ func (p Plan) Has(phase Phase) bool {
 		return p&InspectResponseBody != 0
 	case PhaseOpaqueStream:
 		return p&InspectOpaqueStream != 0
+	case PhaseSSEEvent:
+		return p&InspectSSEEvents != 0
 	default:
 		return false
 	}
@@ -80,7 +90,7 @@ func (p Plan) Has(phase Phase) bool {
 
 // Validate rejects an empty or contradictory plan.
 func (p Plan) Validate() error {
-	const known = InspectRequestHeaders | InspectRequestBody | InspectResponseHeaders | InspectResponseBody | InspectOpaqueStream | InspectLifecycle | InspectBodyReplace
+	const known = InspectRequestHeaders | InspectRequestBody | InspectResponseHeaders | InspectResponseBody | InspectOpaqueStream | InspectLifecycle | InspectSSEEvents | InspectBodyReplace
 	if p == 0 {
 		return errors.New("abi4: inspection plan is empty")
 	}
@@ -91,8 +101,17 @@ func (p Plan) Validate() error {
 		return errors.New("abi4: whole-body replacement requires a body phase")
 	}
 	if p&InspectOpaqueStream != 0 &&
-		p&(InspectRequestHeaders|InspectRequestBody|InspectResponseHeaders|InspectResponseBody) != 0 {
+		p&(InspectRequestHeaders|InspectRequestBody|InspectResponseHeaders|InspectResponseBody|InspectSSEEvents) != 0 {
 		return errors.New("abi4: opaque stream cannot be combined with HTTP phases")
+	}
+	if p&InspectSSEEvents != 0 && p&InspectResponseHeaders == 0 {
+		return errors.New("abi4: SSE events require response headers")
+	}
+	if p&InspectSSEEvents != 0 && p&InspectResponseBody != 0 {
+		return errors.New("abi4: SSE events exclude the response body phase")
+	}
+	if p&InspectSSEEvents != 0 && p&InspectBodyReplace != 0 {
+		return errors.New("abi4: SSE events exclude whole-body replacement")
 	}
 	if p&InspectRequestBody != 0 && p&InspectRequestHeaders == 0 {
 		return errors.New("abi4: request body requires request headers")
@@ -119,6 +138,9 @@ func (p Plan) RequiredCaps() Caps {
 	if p.HasLifecycle() {
 		c |= CapLifecycle
 	}
+	if p&InspectSSEEvents != 0 {
+		c |= CapSSEEvents
+	}
 	if p&InspectBodyReplace != 0 {
 		c |= CapBodyReplace
 	}
@@ -144,6 +166,9 @@ const (
 	// CapRateCounters enables IN section 8, the pre-dial rate-limiter snapshot.
 	// Bit 12 keeps 9-11 free for the spans, header-ops and overlap capabilities.
 	CapRateCounters Caps = 1 << 12
+	// CapSSEEvents enables phase 6, one event per text/event-stream event of
+	// the response body. The listener must also opt into sse: events.
+	CapSSEEvents Caps = 1 << 13
 	// CapBodyReplace allows the guest to return OUT section 11, the complete
 	// replacement body of one buffered message. It is independent of
 	// CapMutation: whole-body replacement is neither a same-length mutation nor
