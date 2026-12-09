@@ -173,9 +173,10 @@ plugin:
   тела.
 - У листенера ровно один механизм тела. `buffered` нельзя совмещать с
   `overlap_bytes > 0`, `holdback_bytes > 0`, `chunked: decode`, `sse: events`
-  и `mutation_policy: replace`; этих ключей в текущем релизе нет, а два
-  существующих проверяются при загрузке. `max_buffered_body` принимается
-  только вместе с `buffered`.
+  и `mutation_policy: replace`. Первых четырёх ключей в текущем релизе нет,
+  поэтому настроить их нельзя; `mutation_policy: replace` отклоняется при
+  выборе `buffered`. `max_buffered_body` принимается только вместе с
+  `buffered`.
 - Память ограничена на направление: `max_buffered_body` плюс один буфер
   замены. IN-окно — это большее из 40 КиБ (минимум для framed-заголовков) и
   `max_buffered_body + 4224`; OUT-окно равно `max_buffered_body + 4224`. Гость

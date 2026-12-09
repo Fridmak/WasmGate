@@ -116,10 +116,9 @@ pinned` требует `state_scope: connection`.
 
 `body_mode: buffered` требует `body_policy` и запрещён с
 `mutation_policy: replace`. Он также несовместим с `overlap_bytes > 0`,
-`holdback_bytes > 0`, `chunked: decode` и `sse: events`; этих ключей в текущем
-релизе нет, поэтому исключение структурное, а два существующих ключа
-проверяются при загрузке. `max_buffered_body` принимается только с `buffered`
-и по умолчанию равен 32 КиБ. Гость обязан экспортировать окна, достаточные для
+`holdback_bytes > 0`, `chunked: decode` и `sse: events`; этих четырёх ключей в
+текущем релизе нет, поэтому настроить их нельзя. `max_buffered_body`
+принимается только с `buffered` и по умолчанию равен 32 КиБ. Гость обязан экспортировать окна, достаточные для
 выведенных IN- и OUT-конвертов (`wg_buf_len >= inCap + outCap`,
 `wg_out_len >= outCap`); для буферного гостя используйте макрос Rust SDK
 `wg_v4_plugin_window!`. Буферный ответ ждёт всё тело, поэтому SSE и долгие

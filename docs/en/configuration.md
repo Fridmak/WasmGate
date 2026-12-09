@@ -116,10 +116,9 @@ splice fast path remains available. `route_pools` is refused with
 
 `body_mode: buffered` requires `body_policy` and is refused with
 `mutation_policy: replace`. It is also exclusive with `overlap_bytes > 0`,
-`holdback_bytes > 0`, `chunked: decode` and `sse: events`; those keys are not
-part of this release, so the exclusion is structural and the two keys that do
-exist are checked at load. `max_buffered_body` is accepted only with
-`buffered` and defaults to 32 KiB. The guest must export windows large enough
+`holdback_bytes > 0`, `chunked: decode` and `sse: events`; those four keys are
+not part of this release, so they cannot be configured at all.
+`max_buffered_body` is accepted only with `buffered` and defaults to 32 KiB. The guest must export windows large enough
 for the derived IN and OUT envelopes (`wg_buf_len >= inCap + outCap`,
 `wg_out_len >= outCap`); use the Rust SDK's `wg_v4_plugin_window!` for a
 buffered guest. A buffered response waits for the whole body, so SSE and long

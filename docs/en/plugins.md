@@ -172,9 +172,10 @@ plugin:
   the body is read.
 - A listener has exactly one body mechanism. `buffered` cannot be combined
   with `overlap_bytes > 0`, `holdback_bytes > 0`, `chunked: decode`,
-  `sse: events` or `mutation_policy: replace`; those keys do not exist in this
-  release, and the two that do are refused at load. `max_buffered_body` is
-  accepted only with `buffered`.
+  `sse: events` or `mutation_policy: replace`. The first four keys are not
+  part of this release, so they cannot be configured at all;
+  `mutation_policy: replace` is refused when `buffered` is selected.
+  `max_buffered_body` is accepted only with `buffered`.
 - Memory is bounded per direction by `max_buffered_body` plus one replacement
   buffer. The IN window is the larger of 40 KiB (the framed header minimum) and
   `max_buffered_body + 4224`; the OUT window is `max_buffered_body + 4224`. The
