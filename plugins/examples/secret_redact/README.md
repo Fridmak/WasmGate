@@ -14,6 +14,12 @@ for a key of length L when the window is at least L-1 bytes. `body_mode:
 buffered` and `overlap_bytes > 0` are mutually exclusive, so a listener uses
 one mode or the other.
 
+The ABI carries no per-listener mode flag, so a framed body that arrives as one
+`First | Last` event is indistinguishable from the buffered contract; the guest
+takes the masking path in that case. Overlap detection applies when the body
+spans at least two events. This is a property of the reference guest, not of the
+kernel.
+
 Masked keys: `password`, `token`, `secret`, `api_key`, `authorization`,
 `access_token`, `refresh_token` (case-insensitive). Only string values are
 masked; numbers, booleans, `null`, objects and arrays are left unchanged. Keys
