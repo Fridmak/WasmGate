@@ -14,6 +14,7 @@ pub const CAP_OPAQUE: i64 = 1 << 6;
 pub const CAP_MUTATION: i64 = 1 << 7;
 pub const CAP_LIFECYCLE: i64 = 1 << 8;
 pub const CAP_RATE_COUNTERS: i64 = 1 << 12;
+pub const CAP_BODY_REPLACE: i64 = 1 << 14;
 pub const CAP_HTTP_HEADERS: i64 = CAP_HEADER_INDEX | CAP_START_LINE;
 
 pub const ALLOW: i32 = 0;
@@ -84,6 +85,7 @@ const SEC_CONN: u16 = 4;
 const SEC_STATE: u16 = 5;
 const SEC_MUTATION: u16 = 6;
 const SEC_COUNTERS: u16 = 8;
+const SEC_BODY_REPLACE: u16 = 11;
 
 fn view(raw: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
     raw.get(offset..offset.checked_add(len)?)
@@ -375,6 +377,13 @@ impl<'a> Event<'a> {
         self.blob.bytes
     }
 
+    /// The complete message body of one `body_mode: buffered` body event.
+    /// The host emits exactly one `First | Last` body event per message, so
+    /// the payload view is the whole body, not a bounded chunk.
+    pub fn whole_body(&self) -> &'a [u8] {
+        &self.blob.bytes[..self.payload_len]
+    }
+
     pub fn state(&self) -> Option<&'a [u8]> {
         self.state
     }
@@ -503,6 +512,15 @@ impl Output<'_> {
     pub fn write(&mut self, mutation: Option<&[u8]>, state: Option<&[u8]>) -> bool {
         encode_output(self.buf, mutation, state).is_some()
     }
+
+    /// Replaces the complete message body of a buffered message. Requires
+    /// `CAP_BODY_REPLACE` and a listener with `body_mode: buffered`. The kernel
+    /// recomputes `Content-Length`; the replacement may differ in length from
+    /// the original. Check the result: a body that does not fit the OUT window
+    /// isn't sent.
+    pub fn body_replace(&mut self, body: &[u8]) -> bool {
+        encode_body_replace(self.buf, body).is_some()
+    }
 }
 
 fn align(n: usize, boundary: usize) -> Option<usize> {
@@ -542,7 +560,32 @@ pub fn encode_output(
     mutation: Option<&[u8]>,
     state: Option<&[u8]>,
 ) -> Option<usize> {
-    let effects = [(SEC_STATE, state), (SEC_MUTATION, mutation)];
+    encode_effects(
+        dst,
+        &[
+            (SEC_STATE, state),
+            (SEC_MUTATION, mutation),
+            (SEC_BODY_REPLACE, None),
+        ],
+    )
+}
+
+/// Writes an OUT envelope with one whole-body replacement. The section order
+/// stays ascending: body replacement is kind 11.
+pub fn encode_body_replace(dst: &mut [u8], body: &[u8]) -> Option<usize> {
+    encode_effects(
+        dst,
+        &[
+            (SEC_STATE, None),
+            (SEC_MUTATION, None),
+            (SEC_BODY_REPLACE, Some(body)),
+        ],
+    )
+}
+
+/// Writes the effects in the supplied ascending kind order. A present effect
+/// with an empty slice is serialized as a zero-length section.
+fn encode_effects(dst: &mut [u8], effects: &[(u16, Option<&[u8]>)]) -> Option<usize> {
     let count = effects.iter().filter(|(_, data)| data.is_some()).count();
     let arena = align(HDR_LEN + count * SEC_STRIDE, 8)?;
     let mut end = arena;
@@ -562,7 +605,7 @@ pub fn encode_output(
     let mut off = arena;
     for (i, (kind, bytes)) in effects
         .into_iter()
-        .filter_map(|(kind, data)| Some((kind, data?)))
+        .filter_map(|(kind, data)| Some((*kind, (*data)?)))
         .enumerate()
     {
         off = align(off, 4)?;
@@ -606,21 +649,56 @@ mod guest {
     where
         F: for<'a> FnOnce(Call, Event<'a>, &mut Output<'a>) -> i32,
     {
-        if ptr != buf_ptr() || len < 0 || len as usize > IN_LEN || flags & !31 != 0 {
+        unsafe {
+            invoke_window(
+                core::ptr::addr_of_mut!(IN_WINDOW).cast(),
+                IN_LEN,
+                core::ptr::addr_of_mut!(OUT_WINDOW).cast(),
+                OUT_LEN,
+                conn_id,
+                phase,
+                flags,
+                ptr,
+                len,
+                handler,
+            )
+        }
+    }
+
+    /// Invokes the handler against caller-owned IN and OUT windows. It is the
+    /// shared body of `invoke` and of [`crate::wg_v4_plugin_window!`], which
+    /// sizes both windows for a buffered message.
+    ///
+    /// # Safety
+    /// The pointers must address non-overlapping writable windows inside Wasm
+    /// linear memory, and the host must serialize calls per instance.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn invoke_window<F>(
+        in_ptr: *mut u8,
+        in_len: usize,
+        out_ptr: *mut u8,
+        out_len: usize,
+        conn_id: i64,
+        phase: i32,
+        flags: i32,
+        ptr: i32,
+        len: i32,
+        handler: F,
+    ) -> i64
+    where
+        F: for<'a> FnOnce(Call, Event<'a>, &mut Output<'a>) -> i32,
+    {
+        if ptr as usize != in_ptr as usize || len < 0 || len as usize > in_len || flags & !31 != 0 {
             return DENY as i64;
         }
         let Ok(phase) = Phase::try_from(phase) else {
             return DENY as i64;
         };
-        let raw = unsafe {
-            core::slice::from_raw_parts(core::ptr::addr_of!(IN_WINDOW).cast(), len as usize)
-        };
+        let raw = unsafe { core::slice::from_raw_parts(in_ptr.cast(), len as usize) };
         let Some(event) = Event::parse(raw) else {
             return DENY as i64;
         };
-        let buf = unsafe {
-            core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(OUT_WINDOW).cast(), OUT_LEN)
-        };
+        let buf = unsafe { core::slice::from_raw_parts_mut(out_ptr, out_len) };
         handler(
             Call {
                 conn_id: conn_id as u64,
@@ -635,7 +713,7 @@ mod guest {
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
-pub use guest::{buf_ptr, invoke, out_ptr, IN_LEN, OUT_LEN};
+pub use guest::{buf_ptr, invoke, invoke_window, out_ptr, IN_LEN, OUT_LEN};
 
 /// Exports metadata shared by lifecycle and event modules, and aborts on panic.
 #[macro_export]
@@ -689,6 +767,87 @@ macro_rules! wg_v4_plugin {
             len: i32,
         ) -> i64 {
             unsafe { $crate::v4::invoke(conn_id, phase, flags, ptr, len, $handler) }
+        }
+    };
+}
+
+/// Exports a v4 event handler with caller-sized IN and OUT windows. It is the
+/// buffered counterpart of [`wg_v4_plugin!`]: a whole-message replacement must
+/// fit OUT, and the IN window must hold the complete message, so both sizes are
+/// chosen by the guest rather than fixed at 44 KiB and 4 KiB.
+///
+/// Invoke the macro only for `target_arch = "wasm32"`: it exports a panic
+/// handler, and native `cargo test` links the standard library handler.
+#[macro_export]
+macro_rules! wg_v4_plugin_window {
+    ($caps:expr, $handler:path, $in_len:expr, $out_len:expr) => {
+        $crate::wg_v4_metadata!($caps | $crate::v4::CAP_BLOB);
+        #[cfg(target_arch = "wasm32")]
+        mod __wg_windows {
+            static mut IN_WINDOW: [u8; $in_len] = [0; $in_len];
+            static mut OUT_WINDOW: [u8; $out_len] = [0; $out_len];
+
+            pub(super) fn in_base() -> *mut u8 {
+                core::ptr::addr_of_mut!(IN_WINDOW).cast()
+            }
+
+            pub(super) fn out_base() -> *mut u8 {
+                core::ptr::addr_of_mut!(OUT_WINDOW).cast()
+            }
+
+            pub(super) fn in_ptr() -> i32 {
+                in_base() as i32
+            }
+
+            pub(super) fn out_ptr() -> i32 {
+                out_base() as i32
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub extern "C" fn wg_buf_ptr() -> i32 {
+            __wg_windows::in_ptr()
+        }
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub extern "C" fn wg_buf_len() -> i32 {
+            $in_len as i32
+        }
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub extern "C" fn wg_out_ptr() -> i32 {
+            __wg_windows::out_ptr()
+        }
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub extern "C" fn wg_out_len() -> i32 {
+            $out_len as i32
+        }
+        /// # Safety
+        /// The host must invoke at most one ABI call per Wasm instance at a time.
+        #[cfg(target_arch = "wasm32")]
+        #[no_mangle]
+        pub unsafe extern "C" fn on_event(
+            conn_id: i64,
+            phase: i32,
+            flags: i32,
+            ptr: i32,
+            len: i32,
+        ) -> i64 {
+            unsafe {
+                $crate::v4::invoke_window(
+                    __wg_windows::in_base(),
+                    $in_len,
+                    __wg_windows::out_base(),
+                    $out_len,
+                    conn_id,
+                    phase,
+                    flags,
+                    ptr,
+                    len,
+                    $handler,
+                )
+            }
         }
     };
 }
@@ -810,5 +969,24 @@ mod tests {
         assert_eq!(env.section_bytes(env.sections[1]), b"ok");
         let n = encode_output(&mut raw, None, None).unwrap();
         assert_eq!(Envelope::parse(&raw[..n], MAGIC_OUT).unwrap().count, 0);
+    }
+
+    #[test]
+    fn output_serializes_whole_body_replace() {
+        let mut raw = [0; 96];
+        let n = encode_body_replace(&mut raw, b"masked-body").unwrap();
+        let env = Envelope::parse(&raw[..n], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 1);
+        assert_eq!(env.sections[0].kind, SEC_BODY_REPLACE);
+        assert_eq!(env.section_bytes(env.sections[0]), b"masked-body");
+        assert_eq!(CAP_BODY_REPLACE, 1 << 14);
+        assert_eq!(SEC_BODY_REPLACE, 11);
+    }
+
+    #[test]
+    fn whole_body_is_the_complete_blob() {
+        let raw = input();
+        let e = Event::parse(&raw).unwrap();
+        assert_eq!(e.whole_body(), e.blob());
     }
 }
