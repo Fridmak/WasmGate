@@ -1,9 +1,15 @@
-//! `secret_redact` masks declared JSON fields in a whole buffered message body.
+//! `secret_redact` masks declared JSON fields in a whole buffered message body
+//! and detects them across body-unit boundaries in framed mode.
 //!
 //! The guest is the ABI v4 conformance target for C15: it declares
 //! `CapBodyReplace`, receives exactly one `First | Last` body event per message
 //! under `body_mode: buffered`, and returns the complete rewritten body through
 //! OUT section 11. The kernel recomputes `Content-Length`.
+//!
+//! A listener with `overlap_bytes > 0` (C13) sends more than one body event and
+//! declares `CapOverlap`. The policy then works in detection-only mode: it
+//! scans `overlap + fresh` for a quoted secret key and returns `DENY` when one
+//! is present. It does not try to mask bytes that were already forwarded (I13.3).
 //!
 //! The policy masks the raw bytes of string values whose object key is in
 //! [`SECRET_KEYS`] with `*`. Length is preserved, which keeps every occurrence
@@ -16,7 +22,7 @@
 #![no_std]
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
-use wg_sdk::{caps, json::strings, matcher::Matcher, plugin, Ctx, Phase, Verdict};
+use wg_sdk::{caps, json::strings, matcher::Matcher, plugin, Ctx, Payload, Phase, Verdict};
 
 /// Largest complete body this guest accepts.
 const MAX_BODY: usize = 32 * 1024;
@@ -33,7 +39,7 @@ const SECRET_KEYS: Matcher<'static> = Matcher::new(&[
 ]);
 
 plugin!(
-    caps::HTTP_HEADERS | caps::BODY_REPLACE,
+    caps::HTTP_HEADERS | caps::BODY_REPLACE | caps::OVERLAP,
     handle,
     80 * 1024,
     40 * 1024
@@ -45,22 +51,73 @@ fn handle(ctx: &mut Ctx<'_>) -> Verdict {
     }
     match ctx.phase() {
         Phase::RequestHeaders | Phase::ResponseHeaders => Verdict::ALLOW,
-        Phase::RequestBody | Phase::ResponseBody => redact(ctx),
+        Phase::RequestBody | Phase::ResponseBody => body(ctx),
         Phase::Opaque => Verdict::DENY,
-        // The buffered guest does not declare CapSSEEvents; fail closed.
+        // The guest does not declare CapSSEEvents; fail closed.
         Phase::SseEvent => Verdict::DENY,
     }
 }
 
-fn redact(ctx: &mut Ctx<'_>) -> Verdict {
+fn body(ctx: &mut Ctx<'_>) -> Verdict {
     if ctx.body().len() > MAX_BODY {
         return Verdict::DENY;
     }
+    // A single complete event with no overlap is the buffered contract: mask
+    // in place through OUT section 11. Any other shape is a framed stream
+    // where masking is not available, so a secret key is a deny.
+    if ctx.flags().first() && ctx.flags().last() && ctx.overlap().is_empty() {
+        return redact(ctx);
+    }
+    if contains_secret_key(ctx.payload()) {
+        Verdict::DENY
+    } else {
+        Verdict::ALLOW
+    }
+}
+
+fn redact(ctx: &mut Ctx<'_>) -> Verdict {
     let mut out = ctx.out();
     match out.rewrite_body(mask) {
         Ok(()) => Verdict::ALLOW,
         Err(_) => Verdict::DENY,
     }
+}
+
+/// Returns `true` when the combined overlap and fresh bytes contain a quoted
+/// declared key followed by a colon. The search crosses the unit boundary, so
+/// a key split over two chunks is found once enough overlap is retained.
+fn contains_secret_key(payload: Payload<'_>) -> bool {
+    for key in SECRET_KEYS.patterns() {
+        let mut from = 0;
+        while let Some(start) = payload.find_ci_from(key, from) {
+            if quoted_key(payload, start, key.len()) {
+                return true;
+            }
+            from = start + 1;
+        }
+    }
+    false
+}
+
+/// Checks the bytes around one key occurrence: a leading quote, a trailing
+/// quote, optional ASCII whitespace and a colon. This keeps value substrings
+/// such as `"mypassword"` from matching `password`.
+fn quoted_key(payload: Payload<'_>, start: usize, len: usize) -> bool {
+    let Some(quote) = start.checked_sub(1) else {
+        return false;
+    };
+    if payload.byte(quote) != Some(b'"') || payload.byte(start + len) != Some(b'"') {
+        return false;
+    }
+    let mut i = start + len + 1;
+    while let Some(byte) = payload.byte(i) {
+        match byte {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b':' => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Copies the body and masks string values that belong to a secret key.
@@ -94,13 +151,18 @@ mod tests {
     use super::*;
     use wg_sdk::testing::{self, Test};
 
+    fn first_last() -> wg_sdk::Flags {
+        wg_sdk::Flags::from_bits(wg_sdk::Flags::FIRST.bits() | wg_sdk::Flags::LAST.bits())
+    }
+
     fn run_body<'a>(
         body: &'a [u8],
         out: &'a mut [u8],
         scratch: &'a mut [u8],
     ) -> testing::Outcome<'a> {
         let test = Test::new(Phase::RequestBody, body, out, scratch)
-            .with_caps(caps::HTTP_HEADERS | caps::BODY_REPLACE);
+            .with_flags(first_last())
+            .with_caps(caps::HTTP_HEADERS | caps::BODY_REPLACE | caps::OVERLAP);
         testing::run(test, handle)
     }
 
@@ -257,5 +319,150 @@ break"}"#,
         let test = Test::new(Phase::RequestBody, b"{}", &mut out, &mut scratch)
             .with_flags(wg_sdk::Flags::TRUNCATED);
         assert_eq!(testing::run(test, handle).verdict, Verdict::DENY);
+    }
+
+    fn framed<'a>(
+        body: &'a [u8],
+        overlap: &'a [u8],
+        flags: wg_sdk::Flags,
+        out: &'a mut [u8],
+        scratch: &'a mut [u8],
+    ) -> testing::Outcome<'a> {
+        let test = Test::new(Phase::RequestBody, body, out, scratch)
+            .with_flags(flags)
+            .with_overlap(overlap)
+            .with_caps(caps::HTTP_HEADERS | caps::BODY_REPLACE | caps::OVERLAP);
+        testing::run(test, handle)
+    }
+
+    #[test]
+    fn detects_a_key_split_at_every_position() {
+        let body = br#"{"password":"hunter2"}"#;
+        for cut in 2..=10 {
+            let mut out = [0u8; 128];
+            let mut scratch = [0u8; 128];
+            let first = framed(
+                body[..cut].as_ref(),
+                &[],
+                wg_sdk::Flags::FIRST,
+                &mut out,
+                &mut scratch,
+            );
+            assert_eq!(
+                first.verdict,
+                Verdict::ALLOW,
+                "cut {cut} denied before the boundary"
+            );
+
+            let mut out = [0u8; 128];
+            let mut scratch = [0u8; 128];
+            let second = framed(
+                &body[cut..],
+                &body[..cut],
+                wg_sdk::Flags::LAST,
+                &mut out,
+                &mut scratch,
+            );
+            assert_eq!(
+                second.verdict,
+                Verdict::DENY,
+                "cut {cut} missed with full overlap"
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_key_needs_overlap() {
+        let body = br#"{"password":"hunter2"}"#;
+        let cut = 6; // inside "password"
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let first = framed(
+            body[..cut].as_ref(),
+            &[],
+            wg_sdk::Flags::FIRST,
+            &mut out,
+            &mut scratch,
+        );
+        assert_eq!(first.verdict, Verdict::ALLOW);
+
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let without = framed(
+            &body[cut..],
+            &[],
+            wg_sdk::Flags::LAST,
+            &mut out,
+            &mut scratch,
+        );
+        assert_eq!(without.verdict, Verdict::ALLOW, "detected without overlap");
+
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let with = framed(
+            &body[cut..],
+            &body[..cut],
+            wg_sdk::Flags::LAST,
+            &mut out,
+            &mut scratch,
+        );
+        assert_eq!(with.verdict, Verdict::DENY);
+    }
+
+    #[test]
+    fn detects_a_three_way_key_split() {
+        let body = br#"{"authorization":"token"}"#;
+        let cuts = [2, 7];
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        assert_eq!(
+            framed(
+                &body[..cuts[0]],
+                &[],
+                wg_sdk::Flags::FIRST,
+                &mut out,
+                &mut scratch
+            )
+            .verdict,
+            Verdict::ALLOW
+        );
+
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        assert_eq!(
+            framed(
+                &body[cuts[0]..cuts[1]],
+                &body[..cuts[0]],
+                wg_sdk::Flags::NONE,
+                &mut out,
+                &mut scratch,
+            )
+            .verdict,
+            Verdict::ALLOW
+        );
+
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        assert_eq!(
+            framed(
+                &body[cuts[1]..],
+                &body[..cuts[1]],
+                wg_sdk::Flags::LAST,
+                &mut out,
+                &mut scratch,
+            )
+            .verdict,
+            Verdict::DENY
+        );
+    }
+
+    #[test]
+    fn a_whole_event_without_overlap_still_masks() {
+        let body = br#"{"password":"hunter2"}"#;
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let outcome = framed(body, &[], first_last(), &mut out, &mut scratch);
+        assert_eq!(outcome.verdict, Verdict::ALLOW);
+        assert!(outcome.body_replace.is_some());
     }
 }
