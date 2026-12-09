@@ -419,8 +419,11 @@ impl<'a> Event<'a> {
         self.overlap_len
     }
 
-    /// The already-forwarded prefix of the body event. It is the same byte
-    /// sequence as `blob()[..overlap_len()]` and is never forwarded again.
+    /// The already-inspected prefix of the body event. It is the same byte
+    /// sequence the guest was shown at the end of the previous unit, so a
+    /// policy can match across the boundary without keeping its own tail. A
+    /// replacement applied to an earlier unit changes what the peer receives,
+    /// never these bytes. The prefix is never forwarded again.
     pub const fn overlap(&self) -> &'a [u8] {
         self.overlap
     }

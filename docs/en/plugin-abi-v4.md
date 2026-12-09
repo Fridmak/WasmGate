@@ -47,7 +47,7 @@ both.
 | 6 | `CapOpaque` | Opaque stream phase |
 | 7 | `CapMutation` | Produce a replacement in OUT; the listener must also opt in |
 | 8 | `CapLifecycle` | Lifecycle plan with at least one lifecycle hook |
-| 11 | `CapOverlap` | IN section 7: the already-forwarded prefix of a body event |
+| 11 | `CapOverlap` | IN section 7: the already-inspected prefix of a body event |
 | 12 | `CapRateCounters` | Kernel rate-limit snapshot on pre-dial events |
 | 13 | `CapSSEEvents` | Phase 6 events on `text/event-stream` responses |
 | 14 | `CapBodyReplace` | Produce OUT section 11, the complete replacement body of a buffered message |
@@ -212,13 +212,17 @@ appends to that tail. The window is reset at every message boundary, so bytes
 from one request or response are never presented to another.
 
 For a body event the IN blob is **one contiguous payload**: its first
-`overlap_len` bytes are the already-forwarded prefix and the remaining bytes
-are fresh. Section 7 repeats the boundary explicitly: its payload is a
-little-endian `u32 overlap_len` followed by the same `overlap_len` bytes. It is
-written only when `overlap_len > 0`, after state (kind 5) and before counters
-(kind 8), and lives in the arena. `count` is zero. The parser rejects
-`overlap_len > 64`, `overlap_len > len(blob)`, a section size other than
-`4 + overlap_len`, and a section prefix that differs from the blob prefix.
+`overlap_len` bytes are the already-inspected prefix and the remaining bytes
+are fresh. The window is the tail of the inspected stream, exactly the bytes the
+guest saw at the end of the previous unit. A replacement or a span applied to an
+earlier unit changes what the peer receives, never these bytes: detection must
+not depend on the guest's own effects. Section 7 repeats the boundary
+explicitly: its payload is a little-endian `u32 overlap_len` followed by the
+same `overlap_len` bytes. It is written only when `overlap_len > 0`, after state
+(kind 5) and before counters (kind 8), and lives in the arena. `count` is zero.
+The parser rejects `overlap_len > 64`, `overlap_len > len(blob)`, a section size
+other than `4 + overlap_len`, and a section prefix that differs from the blob
+prefix.
 
 The fresh tail is `blob[overlap_len..]`. The proxy forwards only the fresh
 bytes: the overlap was already sent in an earlier unit and is never forwarded a

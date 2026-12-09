@@ -92,7 +92,7 @@ impl<'a> Iterator for HeadersIter<'a> {
     }
 }
 
-/// One body event as two views: the already-forwarded overlap prefix and the
+/// One body event as two views: the already-inspected overlap prefix and the
 /// fresh bytes the proxy will forward after an allow verdict.
 ///
 /// The host presents both views as one contiguous blob. This type keeps the
