@@ -17,6 +17,12 @@ var (
 	eventCaps     Caps
 	acceptHandler func(AcceptInfo) Verdict
 	closeHandler  func(CloseInfo)
+
+	// eventCtx is the static Ctx reused by every OnEvent call. The host
+	// serializes calls per instance, so one slot is enough, and a static slot
+	// keeps the hot path free of a heap allocation for the pointer handed to
+	// the policy.
+	eventCtx Ctx
 )
 
 // Option configures Handle.
@@ -139,6 +145,6 @@ func OnEvent(connID int64, phase int32, flags int32, ptr int32, length int32) in
 	if !ok {
 		return int64(VerdictDeny)
 	}
-	ctx := NewCtx(event, eventPhase, eventFlags, uint64(connID), outWindow[:], eventCaps)
-	return int64(eventPolicy(&ctx).Code())
+	eventCtx = NewCtx(event, eventPhase, eventFlags, uint64(connID), outWindow[:], eventCaps)
+	return int64(eventPolicy(&eventCtx).Code())
 }

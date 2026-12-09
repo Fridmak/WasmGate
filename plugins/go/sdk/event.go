@@ -79,28 +79,30 @@ func (h Headers) Get(n int) (Header, bool) {
 
 // First returns the first value whose name matches name, ignoring ASCII case.
 func (h Headers) First(name []byte) ([]byte, bool) {
-	var found []byte
-	ok := false
-	h.Each(func(header Header) bool {
-		if equalFoldASCII(header.Name, name) {
-			found = header.Value
-			ok = true
-			return false
+	for i := 0; i < h.Len(); i++ {
+		header, ok := h.Get(i)
+		if !ok {
+			return nil, false
 		}
-		return true
-	})
-	return found, ok
+		if equalFoldASCII(header.Name, name) {
+			return header.Value, true
+		}
+	}
+	return nil, false
 }
 
 // Count counts the headers whose name matches name, ignoring ASCII case.
 func (h Headers) Count(name []byte) int {
 	n := 0
-	h.Each(func(header Header) bool {
+	for i := 0; i < h.Len(); i++ {
+		header, ok := h.Get(i)
+		if !ok {
+			return n
+		}
 		if equalFoldASCII(header.Name, name) {
 			n++
 		}
-		return true
-	})
+	}
 	return n
 }
 

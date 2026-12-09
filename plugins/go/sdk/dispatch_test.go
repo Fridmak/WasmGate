@@ -9,6 +9,7 @@ func resetDispatch() {
 	eventCaps = 0
 	acceptHandler = nil
 	closeHandler = nil
+	eventCtx = Ctx{}
 	clear(inWindow[:])
 	clear(outWindow[:])
 	clear(scratch[:])
@@ -82,6 +83,29 @@ func TestOnEventWithoutPolicyDenies(t *testing.T) {
 	defer resetDispatch()
 	if got := OnEvent(1, int32(PhaseRequestHeaders), 0, BufPtr(), 0); got != int64(VerdictDeny) {
 		t.Fatalf("verdict = %d", got)
+	}
+}
+
+// TestOnEventDoesNotAllocate guards the hot-path promise: the dispatch entry
+// parses the envelope, matches a header and returns a verdict without a heap
+// allocation.
+func TestOnEventDoesNotAllocate(t *testing.T) {
+	defer resetDispatch()
+	Handle(func(ctx *Ctx) Verdict {
+		if _, ok := ctx.Headers().First([]byte("host")); !ok {
+			return VerdictDeny
+		}
+		return VerdictAllow
+	})
+	raw := headerEnvelope()
+	copy(inWindow[:], raw[:152])
+	allocs := testing.AllocsPerRun(1000, func() {
+		if got := OnEvent(7, int32(PhaseRequestHeaders), int32(FlagFirst|FlagLast), BufPtr(), 152); got != int64(VerdictAllow) {
+			t.Fatalf("verdict = %d", got)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("allocations per call = %v", allocs)
 	}
 }
 
