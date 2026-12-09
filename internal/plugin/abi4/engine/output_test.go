@@ -145,6 +145,61 @@ func TestEngineConcurrentOwnedOutput(t *testing.T) {
 	}
 }
 
+func TestEngineBodyReplace(t *testing.T) {
+	ctx := context.Background()
+	plan := InspectRequestHeaders | InspectRequestBody | InspectBodyReplace
+	body := outputEvent(t, Output{BodyReplace: []byte("new-body"), BodyReplacePresent: true}, VerdictAllow)
+	for _, tc := range []struct {
+		name    string
+		caps    Caps
+		plan    Plan
+		loadErr string
+		wantErr string
+	}{
+		{name: "accepted", caps: headerCaps | CapBodyReplace, plan: plan},
+		{name: "cap missing", caps: headerCaps, plan: plan, loadErr: "requires caps"},
+		{name: "plan missing", caps: headerCaps | CapBodyReplace, plan: InspectRequestHeaders | InspectRequestBody, wantErr: "inspection plan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := New(ctx, outputModule(body, tc.caps), Options{Plan: tc.plan, InCap: 4096, OutCap: 1024})
+			if tc.loadErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.loadErr) {
+					t.Fatalf("load = %v, want %s", err, tc.loadErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close(ctx)
+			result, err := e.OnRequestBody(ctx, 1, FlagFirst|FlagLast, Event{Block: []byte("old")})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || result.Verdict != VerdictDeny {
+					t.Fatalf("result = (%+v, %v), want deny/%s", result, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || result.Verdict != VerdictAllow {
+				t.Fatalf("result = (%+v, %v)", result, err)
+			}
+			if !result.BodyReplacePresent || string(result.BodyReplace) != "new-body" || result.MutationPresent {
+				t.Fatalf("replacement = (%v, %q), mutation=%v", result.BodyReplacePresent, result.BodyReplace, result.MutationPresent)
+			}
+		})
+	}
+}
+
+func TestEngineBodyReplaceNeedsOutWindow(t *testing.T) {
+	ctx := context.Background()
+	// A module that declares CapBodyReplace but exports no OUT window must not
+	// load: otherwise the host would never read the replacement.
+	wasm := module([]byte{0x00, 0x42, 0x00, 0x0b}, 0x0400, uint64(headerCaps|CapBodyReplace), 4096, 49152)
+	_, err := New(ctx, wasm, Options{Plan: InspectRequestHeaders | InspectRequestBody | InspectBodyReplace})
+	if err == nil || !strings.Contains(err.Error(), "wg_out_ptr") {
+		t.Fatalf("load = %v, want missing OUT window", err)
+	}
+}
+
 func TestEngineNonAllowDoesNotReturnOutput(t *testing.T) {
 	for _, v := range []Verdict{VerdictDeny, 2} {
 		ctx := context.Background()

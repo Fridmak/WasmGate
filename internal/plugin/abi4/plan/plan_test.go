@@ -8,6 +8,8 @@ func TestPlanValidate(t *testing.T) {
 		InspectRequestHeaders | InspectRequestBody,
 		InspectRequestHeaders | InspectResponseHeaders,
 		InspectRequestHeaders | InspectResponseHeaders | InspectResponseBody,
+		InspectRequestHeaders | InspectRequestBody | InspectBodyReplace,
+		InspectRequestHeaders | InspectResponseHeaders | InspectResponseBody | InspectBodyReplace,
 		InspectOpaqueStream,
 		InspectLifecycle,
 	}
@@ -42,6 +44,9 @@ func TestPlanRequiredCaps(t *testing.T) {
 	}
 	if got := (p | InspectLifecycle).RequiredCaps(); got != want|CapLifecycle {
 		t.Fatalf("combined plan requires %#x", got)
+	}
+	if got := (p | InspectBodyReplace).RequiredCaps(); got != want|CapBodyReplace {
+		t.Fatalf("buffered plan requires %#x", got)
 	}
 }
 

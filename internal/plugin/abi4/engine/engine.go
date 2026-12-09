@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"wasmgate/internal/plugin/abi4/plan"
 	"wasmgate/internal/plugin/abi4/wire"
 
 	"github.com/tetratelabs/wazero"
@@ -28,8 +29,8 @@ const (
 	DefaultMaxMemoryPages = 17
 	DefaultHookTimeout    = time.Second
 	DefaultLoadTimeout    = 5 * time.Second
-	DefaultInCap          = 40 * 1024
-	DefaultOutCap         = 4 * 1024
+	DefaultInCap          = plan.DefaultInWindow
+	DefaultOutCap         = plan.DefaultOutWindow
 	maxIdleInstances      = 16
 	// DefaultMaxInstances bounds concurrent live instances per engine. Idle
 	// instances are capped separately. Each instance can reserve up to

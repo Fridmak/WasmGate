@@ -7,13 +7,17 @@ import (
 )
 
 // Output is the bounded result envelope written by a guest into the OUT
-// window. A mutation replaces the input block; state is the next slot value.
-// Neither effect is applied until the caller has validated the allow result.
+// window. A mutation replaces the input block; BodyReplace replaces the whole
+// message body; state is the next slot value. No effect is applied until the
+// caller has validated the allow result. Mutation and BodyReplace are
+// mutually exclusive in one event.
 type Output struct {
-	Mutation        []byte
-	State           []byte
-	MutationPresent bool
-	StatePresent    bool
+	Mutation           []byte
+	State              []byte
+	BodyReplace        []byte
+	MutationPresent    bool
+	StatePresent       bool
+	BodyReplacePresent bool
 }
 
 const magicOut uint32 = 0x5747344f
@@ -25,15 +29,24 @@ var (
 	errOutputCorrupt  = errors.New("output envelope: corrupt")
 	errOutputFull     = errors.New("output envelope: window too small")
 	errOutputTooLarge = errors.New("output envelope: payload too large")
+	errOutputEffects  = errors.New("output envelope: mutation and body replacement are mutually exclusive")
 )
 
 // WriteOutput serializes a bounded OUT envelope, zeroing its padding and
-// reserved fields. Empty output is represented by a valid zero-section envelope.
+// reserved fields. Empty output is represented by a valid zero-section
+// envelope. Mutation and BodyReplace cannot both be present.
 func WriteOutput(dst []byte, out Output) (int, error) {
-	if len(out.State) > wire.MaxPayload || len(out.Mutation) > wire.MaxPayload-len(out.State) {
+	mutation := out.MutationPresent || len(out.Mutation) != 0
+	replace := out.BodyReplacePresent || len(out.BodyReplace) != 0
+	if mutation && replace {
+		return 0, errOutputEffects
+	}
+	if len(out.State) > wire.MaxPayload ||
+		len(out.Mutation) > wire.MaxPayload-len(out.State) ||
+		len(out.BodyReplace) > wire.MaxPayload-len(out.State)-len(out.Mutation) {
 		return 0, errOutputTooLarge
 	}
-	var sections [2]wire.SectionView
+	var sections [3]wire.SectionView
 	n := 0
 	if out.StatePresent || len(out.State) != 0 {
 		sections[n] = wire.SectionView{Kind: wire.SectionState, Size: len(out.State)}
@@ -41,6 +54,10 @@ func WriteOutput(dst []byte, out Output) (int, error) {
 	}
 	if out.MutationPresent || len(out.Mutation) != 0 {
 		sections[n] = wire.SectionView{Kind: wire.SectionMutation, Size: len(out.Mutation)}
+		n++
+	}
+	if out.BodyReplacePresent || len(out.BodyReplace) != 0 {
+		sections[n] = wire.SectionView{Kind: wire.SectionBodyReplace, Size: len(out.BodyReplace)}
 		n++
 	}
 	arena := align8(wire.HeaderLen + n*wire.SectionStride)
@@ -58,8 +75,11 @@ func WriteOutput(dst []byte, out Output) (int, error) {
 	for i, s := range sections[:n] {
 		wire.WriteSection(dst, i, s.Kind, s.Off, s.Size, 0)
 		payload := out.State
-		if s.Kind == wire.SectionMutation {
+		switch s.Kind {
+		case wire.SectionMutation:
 			payload = out.Mutation
+		case wire.SectionBodyReplace:
+			payload = out.BodyReplace
 		}
 		copy(s.Bytes(dst), payload)
 	}
@@ -85,9 +105,15 @@ func ParseOutput(win []byte) (Output, error) {
 		case wire.SectionMutation:
 			out.Mutation = s.Bytes(win)
 			out.MutationPresent = true
+		case wire.SectionBodyReplace:
+			out.BodyReplace = s.Bytes(win)
+			out.BodyReplacePresent = true
 		default:
 			return Output{}, errOutputCorrupt
 		}
+	}
+	if out.MutationPresent && out.BodyReplacePresent {
+		return Output{}, errOutputEffects
 	}
 	return out, nil
 }
