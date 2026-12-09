@@ -28,6 +28,7 @@ func TestSSEIdentityEvents(t *testing.T) {
 	buf := make([]byte, 5)
 	var events []string
 	var wire []byte
+	var lastFlags abi4.Flags
 	for {
 		unit, err := adapter.Next(buf)
 		if err == io.EOF {
@@ -38,9 +39,13 @@ func TestSSEIdentityEvents(t *testing.T) {
 		}
 		wire = append(wire, unit.Wire...)
 		events = append(events, string(unit.Payload))
+		lastFlags = unit.Flags
 		if len(unit.Payload) > 0 && unit.Flags&abi4.FlagLast != 0 && len(events) != 2 {
 			t.Fatalf("Last on event %d, want the last event", len(events)-1)
 		}
+	}
+	if len(events) == 0 || lastFlags&abi4.FlagLast == 0 {
+		t.Fatalf("last event flags = %b, want Last", lastFlags)
 	}
 	if string(wire) != body {
 		t.Fatalf("wire = %q, want %q", wire, body)
