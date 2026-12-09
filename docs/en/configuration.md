@@ -79,7 +79,7 @@ on reload, so a reload does not reset its balance.
 | `path` | — | `.wasm` file; empty disables the plugin |
 | `max_memory_pages` | `17` | Linear-memory cap per instance (17 × 64 KiB = 1.06 MiB; a ceiling, not an initial size) |
 | `max_instances` | `64` | Maximum concurrent guest instances per listener (hard cap `1024`); requests beyond it wait for a slot or fail on their deadline |
-| `timeout` | `1s` | Per-hook timeout; omitted or `0` selects the safe 1s default. Required (`> 0`) for `data_mode: headers` |
+| `timeout` | `1s` | Per-hook timeout; omitted or `0` selects the safe 1s default. Required (`> 0`) for `data_mode: headers` and `http` |
 | `data_mode` | required | `once` inspects the first client packet and keeps `splice` when `idle_timeout` is `0`; `headers` gathers one complete HTTP/1 request header block and keeps `splice` for the body only without `body_policy` (and with `idle_timeout: 0`); `http` inspects every request and response of a keep-alive HTTP/1 connection; `stream` inspects every chunk. All four are ABI v4 `on_event` paths. Required when the module exports an L7 hook |
 | `max_header_bytes` | `16384` | `headers` and `http`: maximum size of one request or response head; hard cap `16389`. The v4 header index accepts at most 512 headers; more fail closed |
 | `inspect_timeout` | `3s` | `headers` and `http`: total deadline for one head. In `http` mode it starts at the head's first byte, so an idle keep-alive connection is not cut by it |

@@ -56,7 +56,7 @@ deployments/observability/
 | `wasmgate_plugin_verdicts_total{phase,verdict}` | counter | вызовы хуков гостя: `phase` — `on_accept`, `on_event` или `on_close`; `verdict` — `allow`, `deny`, `error`, а для завершённого close — `ok` |
 | `wasmgate_plugin_budget_denied_total{listener}` | counter | вызовы `on_event`, отклонённые из-за исчерпанного бюджета времени гостя |
 | `wasmgate_plugin_instances_discarded_total` | counter | уничтоженные WASM-инстансы после trap/timeout |
-| `wasmgate_plugin_header_incomplete_total` | counter | headers-запросы, отклонённые до dial (неполные/слишком большие/HTTP-2) |
+| `wasmgate_plugin_header_incomplete_total` | counter | HTTP/1 head, отклонённые до вердикта (неполные, слишком большие, HTTP/2-префейс); режимы `headers` и `http` |
 | `wasmgate_upstream_dial_failures_total` | counter | неудачные dial до upstream |
 | `wasmgate_upstream_retries_total` | counter | прозрачные retry по серверам пула |
 | `wasmgate_relayed_bytes_total` | counter | переданные байты в обе стороны |

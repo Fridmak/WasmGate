@@ -109,7 +109,7 @@ type Fixture struct {
 	// "plugin test".
 	Name string `json:"name,omitempty"`
 	// Phase is one of lifecycle, request_headers, request_body,
-	// response_headers, response_body or opaque.
+	// response_headers, response_body, sse_event or opaque.
 	Phase string `json:"phase"`
 	// Flags lists event flags: first, last, truncated, client_to_server and
 	// server_to_client. Omitted flags select a phase default; an explicit empty

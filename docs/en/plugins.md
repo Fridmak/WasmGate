@@ -88,7 +88,8 @@ plugin:
   hook_budget_per_conn: 250ms
 ```
 
-**A `body_policy` frames exactly one request and one response.** It selects
+**A `body_policy` selects the body events the guest sees. The mode decides how
+many messages it covers.** It selects
 the body events the guest sees; framing is enforced in both directions either
 way, and `response` and `both` also dispatch the response head. In `headers`
 mode the policy belongs to the single opening request the mode inspects, so
@@ -238,11 +239,13 @@ plugin:
 ## Buffered whole-message bodies
 
 `body_mode: buffered` makes one complete message body the unit of inspection.
-The kernel accumulates the whole body, dispatches exactly one `First | Last`
-body event, applies an optional `BodyReplace`, recomputes `Content-Length` and
-only then forwards the head and body. A guest sees the whole message, so it
-does not need cross-unit state, and the replacement may be shorter, equal or
-longer than the original.
+The kernel accumulates the whole body and, for a body with at least one byte,
+dispatches exactly one `First | Last` body event. It then applies an optional
+`BodyReplace`, recomputes `Content-Length` and only then forwards the head and
+body. A guest sees the whole message, so it does not need cross-unit state, and
+the replacement may be shorter, equal or longer than the original. A
+zero-length body has nothing to inspect or replace, so it produces no body
+event and the head is forwarded directly.
 
 ```yaml
 plugin:
@@ -255,10 +258,11 @@ plugin:
   hook_budget_per_conn: 250ms
 ```
 
-- No body byte, and no head byte, is forwarded before the body event returns
-  its verdict. A deny, an invalid or oversize replacement, and a body above
-  `max_buffered_body` close the connection with zero bytes of the message at
-  the peer. A transport error before the declared end is also refused: a
+- For a body with at least one byte, no body byte and no head byte is forwarded
+  before its event returns a verdict. A deny, an invalid or oversize
+  replacement, and a body above `max_buffered_body` close the connection with
+  zero bytes of the message at the peer. A zero-length body has no event and
+  nothing to replace, so only its head is forwarded. A transport error before the declared end is also refused: a
   buffered body is never forwarded partially.
 - The kernel rewrites `Content-Length` to the replacement length and forwards
   every other head byte unchanged. Identity `Content-Length` framing is the

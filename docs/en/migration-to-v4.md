@@ -28,8 +28,10 @@ the migration steps an existing plugin author needs.
 `on_event` has the signature `(i64, i32, i32, i32, i32) -> i64`:
 `conn_id, phase, flags, in_ptr, in_len`. The low 32 bits of the result are the
 verdict: `0` allow, `1` deny, `2 + index` selects `route_pools[index]`. Negative
-and out-of-range values are invalid and fail closed. Routing is available only
-for `once` and `headers`.
+and out-of-range values are invalid and fail closed. Routing is available for
+`once`, `headers`, and `http` with `head_policy: first`; `http` with
+`head_policy: each` refuses `route_pools` because a keep-alive connection would
+need a different upstream per message.
 
 ## Configuration mapping
 
@@ -80,17 +82,17 @@ A legacy deployment that depends on these behaviours needs a guest or
 configuration redesign:
 
 - mutation of opaque `stream` chunks;
-- persistent state between arbitrary stream chunks, or state across keep-alive
-  HTTP exchanges;
+- persistent state between arbitrary stream chunks;
 - header mutation;
 - fallback from `on_headers` to `on_data`;
 - HTTP/1 upgrades, `CONNECT`, `Expect`, informational responses,
-  `Transfer-Encoding` (including chunked), close-delimited bodies and ambiguous
-  lengths when `body_policy` is enabled;
+  close-delimited bodies and ambiguous lengths when `body_policy` is enabled;
 - HTTP/2 inspection.
 
-`body_policy` also limits the connection to one HTTP/1 exchange. Later
-keep-alive messages are not forwarded.
+`data_mode: http` inspects every message of a keep-alive connection and
+`chunked: decode` accepts `Transfer-Encoding: chunked` bodies; a guest never
+sees chunk framing. `body_policy` in `headers` mode still belongs to the single
+opening request, and the connection closes after its final response.
 
 ## Minimal Rust guest
 

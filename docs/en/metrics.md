@@ -56,7 +56,7 @@ See [`deployments/observability/README.md`](../../deployments/observability/READ
 | `wasmgate_plugin_verdicts_total{phase,verdict}` | counter | guest hook calls: `phase` is `on_accept`, `on_event` or `on_close`; `verdict` is `allow`, `deny`, `error`, or `ok` for a completed close |
 | `wasmgate_plugin_budget_denied_total{listener}` | counter | `on_event` calls refused because a guest time budget was exhausted |
 | `wasmgate_plugin_instances_discarded_total` | counter | WASM instances destroyed after trap/timeout |
-| `wasmgate_plugin_header_incomplete_total` | counter | headers-mode requests rejected before dial (incomplete/oversized/HTTP-2) |
+| `wasmgate_plugin_header_incomplete_total` | counter | HTTP/1 heads rejected before a verdict (incomplete, oversized, HTTP/2 preface); covers `headers` and `http` modes |
 | `wasmgate_upstream_dial_failures_total` | counter | failed upstream dials |
 | `wasmgate_upstream_retries_total` | counter | transparent retries across pool servers |
 | `wasmgate_relayed_bytes_total` | counter | bytes relayed in both directions |
