@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -180,8 +179,11 @@ func (e *Engine) invoke(ctx context.Context, inst *instance, connID uint64, phas
 		if !ok {
 			return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: OUT window out of bounds after on_event")
 		}
-		// Only a completely untouched (zeroed) window means no output.
-		if binary.LittleEndian.Uint32(out) != 0 || bytes.Count(out, []byte{0}) != len(out) {
+		// The window is zeroed before the call and a valid envelope starts with
+		// the OUT magic, so a zero first word means the guest wrote nothing.
+		// Parsing only a touched window keeps the hot path O(1) instead of
+		// scanning the whole OUT buffer on every allowed event.
+		if binary.LittleEndian.Uint32(out) != 0 {
 			parsed, parseErr := ParseOutput(out)
 			if parseErr != nil {
 				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, parseErr
