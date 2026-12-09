@@ -141,6 +141,9 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 	}
 	switch pc.BodyMode {
 	case "", config.BodyModeFramed:
+		if pc.MaxBufferedBody != 0 {
+			return p, opts, errors.New("max_buffered_body requires body_mode buffered")
+		}
 	case config.BodyModeBuffered:
 		if !p.Body {
 			return p, opts, errors.New("body_mode buffered requires body_policy")

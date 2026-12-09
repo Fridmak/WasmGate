@@ -251,6 +251,7 @@ func TestResolveBufferedPipeline(t *testing.T) {
 			pc.BodyMode = "whole"
 			pc.BodyPolicy = config.BodyPolicyBoth
 		}, wantErr: true},
+		{name: "max framed", mutate: func(pc *config.PluginConfig) { pc.MaxBufferedBody = 4096 }, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
