@@ -392,3 +392,70 @@ func BenchmarkOverlapBody(b *testing.B) {
 		})
 	}
 }
+
+// readCapConn limits one Read so a test can control body unit boundaries.
+type readCapConn struct {
+	net.Conn
+	max int
+}
+
+// Read caps p to the configured size before delegating.
+func (c readCapConn) Read(p []byte) (int, error) {
+	if len(p) > c.max {
+		p = p[:c.max]
+	}
+	return c.Conn.Read(p)
+}
+
+// TestOverlapHoldsInspectedBytesAfterMutation pins the contract: the overlap
+// window stores the payload stream the guest inspects, not the bytes after a
+// same-length replacement. A replacement is applied after the verdict, so the
+// next unit must see what the guest saw last time; anything else would make the
+// two sides of a boundary describe different streams.
+func TestOverlapHoldsInspectedBytesAfterMutation(t *testing.T) {
+	eng := &fakeEngine{
+		plan: abi4.InspectRequestHeaders | abi4.InspectRequestBody,
+		caps: abi4.CapOverlap | abi4.CapMutation,
+		handle: func(call fakeCall) (abi4.EventResult, error) {
+			if call.phase == abi4.PhaseRequestBody && call.flags&abi4.FlagFirst != 0 {
+				return abi4.EventResult{Verdict: abi4.VerdictAllow, Mutation: bytes.ToUpper(call.block), MutationPresent: true}, nil
+			}
+			return allowResult(), nil
+		},
+	}
+	head := "POST /m HTTP/1.1\r\nHost: example.test\r\nContent-Length: 8\r\n\r\n"
+	h := newHarness(t, eng, Options{
+		HeadPolicy: HeadEach, Body: BodyRequest, Mutation: MutationReplace, Overlap: 4,
+	}, []byte(head), []byte(head), func(c net.Conn) net.Conn { return readCapConn{Conn: c, max: 4} })
+
+	go func() {
+		_, _ = readUntil(h.backend, "EFGH")
+		_, _ = h.backend.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+		if tc, ok := h.backend.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}()
+	if _, err := h.client.Write([]byte("abcdEFGH")); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+	h.closeWrite(t)
+	if _, err := io.ReadAll(h.client); err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if out := h.wait(t); out.err != nil {
+		t.Fatalf("session error = %v", out.err)
+	}
+
+	var bodies []fakeCall
+	for _, call := range eng.recorded() {
+		if call.phase == abi4.PhaseRequestBody {
+			bodies = append(bodies, call)
+		}
+	}
+	if len(bodies) < 2 {
+		t.Fatalf("body events = %d, want at least 2", len(bodies))
+	}
+	if got := string(bodies[1].overlap); got != "abcd" {
+		t.Fatalf("second unit overlap = %q, want the inspected prefix %q", got, "abcd")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -236,6 +237,48 @@ func TestChunkedMutationIntegration(t *testing.T) {
 	}
 	if reqBodyEvents == 0 || respBodyEvents == 0 {
 		t.Fatalf("body events = %d request, %d response, want both", reqBodyEvents, respBodyEvents)
+	}
+}
+
+// TestChunkedTerminatorReachesRealEngine replays a chunked request through a
+// real abi4.Engine. The terminal zero-length Last unit is meaningful and must
+// not be rejected as an empty event; the fakeEngine used by the other chunked
+// tests accepts anything, which is exactly how that regression stayed hidden.
+func TestChunkedTerminatorReachesRealEngine(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join("..", "..", "..", "plugins", "rust", "examples", "http_body_guard", "http_body_guard.wasm")
+	eng, err := abi4.LoadFile(ctx, path, abi4.Options{
+		Plan:    abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody,
+		Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("load guest: %v", err)
+	}
+	defer eng.Close(ctx)
+
+	head := "POST /up HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n"
+	body := "5\r\nhello\r\n0\r\n\r\n"
+	h := newHarness(t, eng, Options{HeadPolicy: HeadEach, Body: BodyRequest, Chunked: true}, []byte(head), []byte(head), nil)
+
+	backend := make(chan []byte, 1)
+	go func() {
+		raw, _ := readUntil(h.backend, "0\r\n\r\n")
+		backend <- raw
+		_, _ = h.backend.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
+	}()
+
+	if _, err := h.client.Write([]byte(body)); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+	h.closeWrite(t)
+	if _, err := io.ReadAll(h.client); err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if got := <-backend; string(got) != head+body {
+		t.Fatalf("backend received %q, want %q", got, head+body)
+	}
+	if out := h.wait(t); out.err != nil {
+		t.Fatalf("session error = %v", out.err)
 	}
 }
 

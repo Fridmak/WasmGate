@@ -38,6 +38,9 @@ func (s *Session) dispatchBodyUnit(ctx context.Context, phase abi4.Phase, dir di
 		return abi4.EventResult{}, errDenied
 	}
 	if s.o.Overlap > 0 && isBodyPhase(phase) && flags&abi4.FlagTruncated == 0 && len(payload) > 0 {
+		// The window stores the inspected payload, not the bytes after a
+		// same-length replacement: a guest always sees the pre-replacement
+		// stream, and the overlap must be the same stream it saw last time.
 		s.overlap[dir].push(payload)
 	}
 	return result, nil
