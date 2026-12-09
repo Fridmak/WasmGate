@@ -65,9 +65,14 @@ type Options struct {
 	// so a listener must enable it explicitly. New rejects AllowSpans unless
 	// RequiredCaps contains CapSpans.
 	AllowSpans bool
-	InCap      int
-	OutCap     int
-	RoutePools int
+	// AllowHeaderOps permits the guest to return OUT section 10 (header ops) on
+	// request and response head phases. It is a host policy decision and is
+	// never derived from Plan, so a listener must enable it explicitly. New
+	// rejects AllowHeaderOps unless RequiredCaps contains CapHeaderOps.
+	AllowHeaderOps bool
+	InCap          int
+	OutCap         int
+	RoutePools     int
 	// HeaderIndexCap is the maximum number of headers accepted by
 	// OnRequestHeaders. Zero selects DefaultHeaderIndexCap.
 	HeaderIndexCap int
@@ -97,29 +102,30 @@ type instance struct {
 // warm-up, payload writes and header indexing avoid allocations. Hook deadlines
 // allocate a context per event; accepted OUT effects allocate host-owned bytes.
 type Engine struct {
-	rt          wazero.Runtime
-	compiled    wazero.CompiledModule
-	plan        Plan
-	required    Caps
-	caps        Caps
-	abi         uint32
-	allowSpans  bool
-	inCap       uint32
-	outCap      uint32
-	timeout     time.Duration
-	loadTimeout time.Duration
-	routePools  int
-	headerCap   int
-	hasAccept   bool
-	hasClose    bool
-	hasCloseEx  bool
-	nextID      atomic.Uint64
-	discarded   atomic.Int64
-	refs        atomic.Int64
-	pool        chan *instance
-	sem         chan struct{}
-	idxPool     sync.Pool
-	closeOnce   sync.Once
+	rt             wazero.Runtime
+	compiled       wazero.CompiledModule
+	plan           Plan
+	required       Caps
+	caps           Caps
+	abi            uint32
+	allowSpans     bool
+	allowHeaderOps bool
+	inCap          uint32
+	outCap         uint32
+	timeout        time.Duration
+	loadTimeout    time.Duration
+	routePools     int
+	headerCap      int
+	hasAccept      bool
+	hasClose       bool
+	hasCloseEx     bool
+	nextID         atomic.Uint64
+	discarded      atomic.Int64
+	refs           atomic.Int64
+	pool           chan *instance
+	sem            chan struct{}
+	idxPool        sync.Pool
+	closeOnce      sync.Once
 }
 
 // LoadFile reads and compiles a v4 module.
@@ -175,6 +181,9 @@ func New(ctx context.Context, wasmBytes []byte, opts Options) (*Engine, error) {
 	if opts.AllowSpans && !opts.RequiredCaps.Has(CapSpans) {
 		return nil, errors.New("abi4: AllowSpans requires CapSpans in RequiredCaps")
 	}
+	if opts.AllowHeaderOps && !opts.RequiredCaps.Has(CapHeaderOps) {
+		return nil, errors.New("abi4: AllowHeaderOps requires CapHeaderOps in RequiredCaps")
+	}
 
 	loadCtx, cancel := context.WithTimeout(ctx, DefaultLoadTimeout)
 	defer cancel()
@@ -192,19 +201,20 @@ func New(ctx context.Context, wasmBytes []byte, opts Options) (*Engine, error) {
 	}
 
 	e := &Engine{
-		rt:          rt,
-		compiled:    compiled,
-		plan:        opts.Plan,
-		required:    opts.Plan.RequiredCaps() | opts.RequiredCaps,
-		inCap:       uint32(opts.InCap),  // #nosec G115 -- positive config value
-		outCap:      uint32(opts.OutCap), // #nosec G115 -- positive config value
-		timeout:     opts.Timeout,
-		loadTimeout: DefaultLoadTimeout,
-		routePools:  opts.RoutePools,
-		headerCap:   opts.HeaderIndexCap,
-		allowSpans:  opts.AllowSpans,
-		pool:        make(chan *instance, maxIdleInstances),
-		sem:         make(chan struct{}, opts.MaxInstances),
+		rt:             rt,
+		compiled:       compiled,
+		plan:           opts.Plan,
+		required:       opts.Plan.RequiredCaps() | opts.RequiredCaps,
+		inCap:          uint32(opts.InCap),  // #nosec G115 -- positive config value
+		outCap:         uint32(opts.OutCap), // #nosec G115 -- positive config value
+		timeout:        opts.Timeout,
+		loadTimeout:    DefaultLoadTimeout,
+		routePools:     opts.RoutePools,
+		headerCap:      opts.HeaderIndexCap,
+		allowSpans:     opts.AllowSpans,
+		allowHeaderOps: opts.AllowHeaderOps,
+		pool:           make(chan *instance, maxIdleInstances),
+		sem:            make(chan struct{}, opts.MaxInstances),
 	}
 	e.refs.Store(1)
 	warm, err := e.instantiate(loadCtx)

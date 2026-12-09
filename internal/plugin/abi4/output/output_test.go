@@ -137,6 +137,7 @@ func TestOutputSectionOrder(t *testing.T) {
 	}{
 		{"state and spans", Output{StatePresent: true, SpansPresent: true, Spans: testSpanPayload()}, []int{wire.SectionState, wire.SectionSpans}},
 		{"state and mutation", Output{StatePresent: true, MutationPresent: true}, []int{wire.SectionState, wire.SectionMutation}},
+		{"state and header ops", Output{StatePresent: true, HeaderOpsPresent: true, HeaderOps: testHeaderOpsPayload()}, []int{wire.SectionState, wire.SectionHeaderOps}},
 		{"state and replacement", Output{StatePresent: true, BodyReplacePresent: true}, []int{wire.SectionState, wire.SectionBodyReplace}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,13 +193,125 @@ func TestOutputSpansRecordSize(t *testing.T) {
 	}
 }
 
-// TestOutputRejectsHeaderOps pins the fail-closed boundary before P4c.2: the
-// wire codec knows section 10, but ParseOutput must still reject it as an
-// unknown OUT kind until header ops are implemented.
-func TestOutputRejectsHeaderOps(t *testing.T) {
-	raw := rawOutputEnvelope(t, testSection{kind: wire.SectionHeaderOps, payload: []byte{0, 0, 0, 0}})
-	if _, err := ParseOutput(raw); !errors.Is(err, errOutputCorrupt) {
-		t.Fatalf("ParseOutput error = %v, want %v", err, errOutputCorrupt)
+func TestOutputHeaderOpsRoundTrip(t *testing.T) {
+	ops := testHeaderOpsPayload()
+	dst := make([]byte, 256)
+	n, err := WriteOutput(dst, Output{
+		State:            []byte("next-state"),
+		StatePresent:     true,
+		HeaderOps:        ops,
+		HeaderOpsPresent: true,
+	})
+	if err != nil {
+		t.Fatalf("WriteOutput: %v", err)
+	}
+	if got := outputKinds(t, dst[:n]); !slices.Equal(got, []int{wire.SectionState, wire.SectionHeaderOps}) {
+		t.Fatalf("section kinds = %v", got)
+	}
+	out, err := ParseOutput(dst[:n])
+	if err != nil {
+		t.Fatalf("ParseOutput: %v", err)
+	}
+	if !out.HeaderOpsPresent || !bytes.Equal(out.HeaderOps, ops) {
+		t.Fatalf("header ops = (%v, %x)", out.HeaderOpsPresent, out.HeaderOps)
+	}
+	if !out.StatePresent || !bytes.Equal(out.State, []byte("next-state")) {
+		t.Fatalf("state = (%v, %q)", out.StatePresent, out.State)
+	}
+	rawOut, err := ParseOutput(rawOutputEnvelope(t,
+		testSection{kind: wire.SectionState, payload: []byte("next-state")},
+		testSection{kind: wire.SectionHeaderOps, payload: ops},
+	))
+	if err != nil {
+		t.Fatalf("ParseOutput raw: %v", err)
+	}
+	if !rawOut.HeaderOpsPresent || !bytes.Equal(rawOut.HeaderOps, ops) {
+		t.Fatalf("raw header ops = (%v, %x)", rawOut.HeaderOpsPresent, rawOut.HeaderOps)
+	}
+}
+
+func TestOutputHeaderOpsRecordSize(t *testing.T) {
+	dst := make([]byte, 128)
+	if _, err := WriteOutput(dst, Output{HeaderOpsPresent: true, HeaderOps: make([]byte, 5)}); !errors.Is(err, errOutputHeaderOpsSize) {
+		t.Fatalf("WriteOutput error = %v", err)
+	}
+	raw := rawOutputEnvelope(t, testSection{kind: wire.SectionHeaderOps, payload: make([]byte, 5)})
+	if _, err := ParseOutput(raw); !errors.Is(err, errOutputHeaderOpsSize) {
+		t.Fatalf("ParseOutput error = %v", err)
+	}
+}
+
+func TestOutputHeaderOpsRecordCount(t *testing.T) {
+	dst := make([]byte, 1024)
+	full := make([]byte, MaxHeaderOps*4)
+	n, err := WriteOutput(dst, Output{HeaderOpsPresent: true, HeaderOps: full})
+	if err != nil {
+		t.Fatalf("WriteOutput at the limit: %v", err)
+	}
+	out, err := ParseOutput(dst[:n])
+	if err != nil {
+		t.Fatalf("ParseOutput at the limit: %v", err)
+	}
+	if !out.HeaderOpsPresent || len(out.HeaderOps) != len(full) {
+		t.Fatalf("header ops at the limit = (%v, %d)", out.HeaderOpsPresent, len(out.HeaderOps))
+	}
+	tooMany := make([]byte, (MaxHeaderOps+1)*4)
+	if _, err := WriteOutput(dst, Output{HeaderOpsPresent: true, HeaderOps: tooMany}); !errors.Is(err, errOutputHeaderOpsCount) {
+		t.Fatalf("WriteOutput error = %v", err)
+	}
+	raw := rawOutputEnvelope(t, testSection{kind: wire.SectionHeaderOps, payload: tooMany})
+	if _, err := ParseOutput(raw); !errors.Is(err, errOutputHeaderOpsCount) {
+		t.Fatalf("ParseOutput error = %v", err)
+	}
+}
+
+func TestOutputHeaderOpsExcludeEffects(t *testing.T) {
+	ops := testHeaderOpsPayload()
+	dst := make([]byte, 256)
+	for _, tc := range []struct {
+		name string
+		out  Output
+		raw  []testSection
+	}{
+		{
+			"mutation",
+			Output{HeaderOps: ops, HeaderOpsPresent: true, Mutation: []byte("x"), MutationPresent: true},
+			[]testSection{{kind: wire.SectionMutation, payload: []byte("x")}, {kind: wire.SectionHeaderOps, payload: ops}},
+		},
+		{
+			"spans",
+			Output{HeaderOps: ops, HeaderOpsPresent: true, Spans: testSpanPayload(), SpansPresent: true},
+			[]testSection{{kind: wire.SectionSpans, payload: testSpanPayload()}, {kind: wire.SectionHeaderOps, payload: ops}},
+		},
+		{
+			"body replacement",
+			Output{HeaderOps: ops, HeaderOpsPresent: true, BodyReplace: []byte("x"), BodyReplacePresent: true},
+			[]testSection{{kind: wire.SectionHeaderOps, payload: ops}, {kind: wire.SectionBodyReplace, payload: []byte("x")}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := WriteOutput(dst, tc.out); !errors.Is(err, errOutputHeaderOpsEffects) {
+				t.Fatalf("WriteOutput error = %v", err)
+			}
+			if _, err := ParseOutput(rawOutputEnvelope(t, tc.raw...)); !errors.Is(err, errOutputHeaderOpsEffects) {
+				t.Fatalf("ParseOutput error = %v", err)
+			}
+		})
+	}
+}
+
+func TestOutputHeaderOpsEmptyIsPresent(t *testing.T) {
+	dst := make([]byte, 128)
+	n, err := WriteOutput(dst, Output{HeaderOpsPresent: true})
+	if err != nil {
+		t.Fatalf("WriteOutput: %v", err)
+	}
+	out, err := ParseOutput(dst[:n])
+	if err != nil {
+		t.Fatalf("ParseOutput: %v", err)
+	}
+	if !out.HeaderOpsPresent || len(out.HeaderOps) != 0 {
+		t.Fatalf("empty header ops = %+v", out)
 	}
 }
 
@@ -249,6 +362,13 @@ func TestOutputSpansOldKernelRejects(t *testing.T) {
 	}
 	if parseOldOutput(dst[:n]) {
 		t.Fatal("old-kernel parser accepted OUT section 9")
+	}
+}
+
+func testHeaderOpsPayload() []byte {
+	return []byte{
+		1, 0, 3, 0, // {op: 1, reserved: 0, index: 3}
+		2, 0, 5, 0, // {op: 2, reserved: 0, index: 5}
 	}
 }
 

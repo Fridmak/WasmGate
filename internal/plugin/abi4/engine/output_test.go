@@ -345,6 +345,120 @@ func TestEngineTruncatedBodyDropsSpans(t *testing.T) {
 	}
 }
 
+// headerOpRecord builds one raw OUT section 10 record: {op u8, reserved u8,
+// index u16}.
+func headerOpRecord(op byte, index uint16) []byte {
+	rec := []byte{op, 0, 0, 0}
+	binary.LittleEndian.PutUint16(rec[2:], index)
+	return rec
+}
+
+func TestEngineAcceptsHeaderOps(t *testing.T) {
+	ctx := context.Background()
+	ops := headerOpRecord(1, 2)
+	e, err := New(ctx, outputModule(outputEvent(t, Output{HeaderOps: ops, HeaderOpsPresent: true}, VerdictAllow), headerCaps|CapHeaderOps), Options{
+		Plan:           InspectRequestHeaders,
+		RequiredCaps:   CapHeaderOps,
+		AllowHeaderOps: true,
+		OutCap:         1024,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	inst := <-e.pool
+	e.pool <- inst
+	result, err := e.OnEventResult(ctx, 1, PhaseRequestHeaders, FlagFirst|FlagLast, testEngineEvent())
+	if err != nil || result.Verdict != VerdictAllow {
+		t.Fatalf("result = (%+v, %v)", result, err)
+	}
+	if !result.HeaderOpsPresent || !bytes.Equal(result.HeaderOps, ops) {
+		t.Fatalf("header ops = (%v, %x), want (true, %x)", result.HeaderOpsPresent, result.HeaderOps, ops)
+	}
+	// Simulate the next caller clearing this instance's OUT window.
+	out, ok := inst.mem.Read(testOutPtr, e.outCap)
+	if !ok {
+		t.Fatal("fixture lost OUT window")
+	}
+	clear(out)
+	if !bytes.Equal(result.HeaderOps, ops) {
+		t.Fatalf("result aliases guest memory: %x, want %x", result.HeaderOps, ops)
+	}
+}
+
+func TestEngineHeaderOpsRequirePolicy(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, outputModule(outputEvent(t, Output{HeaderOps: headerOpRecord(1, 2), HeaderOpsPresent: true}, VerdictAllow), headerCaps|CapHeaderOps), Options{
+		Plan:         InspectRequestHeaders,
+		RequiredCaps: CapHeaderOps,
+		OutCap:       1024,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	result, err := e.OnEventResult(ctx, 1, PhaseRequestHeaders, FlagFirst|FlagLast, testEngineEvent())
+	if err == nil || !strings.Contains(err.Error(), "policy") || result.Verdict != VerdictDeny || result.HeaderOpsPresent {
+		t.Fatalf("result = (%+v, %v), want deny/policy error", result, err)
+	}
+}
+
+func TestEngineHeaderOpsRequireGuestCap(t *testing.T) {
+	ctx := context.Background()
+	_, err := New(ctx, outputModule(outputEvent(t, Output{HeaderOps: headerOpRecord(1, 2), HeaderOpsPresent: true}, VerdictAllow), headerCaps), Options{
+		Plan:           InspectRequestHeaders,
+		RequiredCaps:   CapHeaderOps,
+		AllowHeaderOps: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires caps") {
+		t.Fatalf("New = %v, want requires caps load error", err)
+	}
+}
+
+func TestEngineHeaderOpsRequireHeadPhase(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, outputModule(outputEvent(t, Output{HeaderOps: headerOpRecord(1, 2), HeaderOpsPresent: true}, VerdictAllow), headerCaps|CapHeaderOps), Options{
+		Plan:           InspectRequestHeaders | InspectRequestBody,
+		RequiredCaps:   CapHeaderOps,
+		AllowHeaderOps: true,
+		OutCap:         1024,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	result, err := e.OnRequestBody(ctx, 1, FlagFirst|FlagLast, Event{Block: []byte("fresh")})
+	if err == nil || !strings.Contains(err.Error(), "head phase") || result.Verdict != VerdictDeny || result.HeaderOpsPresent {
+		t.Fatalf("result = (%+v, %v), want deny/head phase error", result, err)
+	}
+}
+
+func TestEngineReadOnlyRejectsHeaderOps(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, outputModule(outputEvent(t, Output{HeaderOps: headerOpRecord(1, 2), HeaderOpsPresent: true}, VerdictAllow), headerCaps|CapHeaderOps), Options{
+		Plan:           InspectRequestHeaders,
+		RequiredCaps:   CapHeaderOps,
+		AllowHeaderOps: true,
+		OutCap:         1024,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	v, err := e.OnEvent(ctx, 1, PhaseRequestHeaders, FlagFirst|FlagLast, testEngineEvent())
+	if err == nil || !strings.Contains(err.Error(), "effects are not enabled") || v != VerdictDeny {
+		t.Fatalf("OnEvent = (%v, %v), want deny/effects error", v, err)
+	}
+}
+
+func TestEngineAllowHeaderOpsRequiresCap(t *testing.T) {
+	ctx := context.Background()
+	_, err := New(ctx, allowModule(), Options{Plan: InspectRequestHeaders, AllowHeaderOps: true})
+	if err == nil || !strings.Contains(err.Error(), "AllowHeaderOps") || !strings.Contains(err.Error(), "CapHeaderOps") {
+		t.Fatalf("New = %v, want AllowHeaderOps/CapHeaderOps load error", err)
+	}
+}
+
 func TestEngineAllowSpansRequiresCap(t *testing.T) {
 	ctx := context.Background()
 	_, err := New(ctx, allowModule(), Options{Plan: InspectRequestHeaders, AllowSpans: true})

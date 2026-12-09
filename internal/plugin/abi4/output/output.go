@@ -9,8 +9,9 @@ import (
 // Output is the bounded result envelope written by a guest into the OUT
 // window. A mutation replaces the input block; BodyReplace replaces the whole
 // message body; state is the next slot value. No effect is applied until the
-// caller has validated the allow result. Mutation and BodyReplace are
-// mutually exclusive in one event, and Spans cannot be combined with either.
+// caller has validated the allow result. HeaderOps cannot be combined with
+// mutation, Spans or BodyReplace; mutation and BodyReplace are mutually
+// exclusive in one event, and Spans cannot be combined with either.
 type Output struct {
 	Mutation    []byte
 	State       []byte
@@ -19,35 +20,54 @@ type Output struct {
 	// u32} records of eight bytes each. Record semantics (fresh bounds, at most
 	// 128 records, 1 <= len <= 1024) belong to the redaction layer and are not
 	// enforced here; the codec only requires a size divisible by eight.
-	Spans              []byte
+	Spans []byte
+	// HeaderOps is the raw payload of OUT section 10: little-endian {op u8,
+	// reserved u8, index u16} records of four bytes each. Record semantics
+	// (operation names, header bounds, protected framing names) belong to the
+	// header-ops layer; the codec only requires a size divisible by four and at
+	// most MaxHeaderOps records.
+	HeaderOps          []byte
 	MutationPresent    bool
 	StatePresent       bool
 	BodyReplacePresent bool
 	SpansPresent       bool
+	HeaderOpsPresent   bool
 }
 
 const magicOut uint32 = 0x5747344f
+
+// MaxHeaderOps is the ceiling of OUT section 10 records in one envelope. Each
+// record is four bytes, so the section payload is at most 512 bytes.
+const MaxHeaderOps = 128
 
 func align4(n int) int { return (n + 3) &^ 3 }
 func align8(n int) int { return (n + 7) &^ 7 }
 
 var (
-	errOutputCorrupt      = errors.New("output envelope: corrupt")
-	errOutputFull         = errors.New("output envelope: window too small")
-	errOutputTooLarge     = errors.New("output envelope: payload too large")
-	errOutputEffects      = errors.New("output envelope: mutation and body replacement are mutually exclusive")
-	errOutputSpansSize    = errors.New("output envelope: spans payload is not a sequence of 8-byte records")
-	errOutputSpansEffects = errors.New("output envelope: spans and mutation or body replacement are mutually exclusive")
+	errOutputCorrupt          = errors.New("output envelope: corrupt")
+	errOutputFull             = errors.New("output envelope: window too small")
+	errOutputTooLarge         = errors.New("output envelope: payload too large")
+	errOutputEffects          = errors.New("output envelope: mutation and body replacement are mutually exclusive")
+	errOutputSpansSize        = errors.New("output envelope: spans payload is not a sequence of 8-byte records")
+	errOutputSpansEffects     = errors.New("output envelope: spans and mutation or body replacement are mutually exclusive")
+	errOutputHeaderOpsSize    = errors.New("output envelope: header ops payload is not a sequence of 4-byte records")
+	errOutputHeaderOpsCount   = errors.New("output envelope: header ops payload exceeds the record limit")
+	errOutputHeaderOpsEffects = errors.New("output envelope: header ops and mutation, spans or body replacement are mutually exclusive")
 )
 
 // WriteOutput serializes a bounded OUT envelope, zeroing its padding and
 // reserved fields. Empty output is represented by a valid zero-section
-// envelope. Mutation and BodyReplace cannot both be present, and Spans cannot
-// be combined with either of them.
+// envelope. HeaderOps cannot be combined with Mutation, Spans or BodyReplace;
+// Mutation and BodyReplace cannot both be present, and Spans cannot be
+// combined with either of them.
 func WriteOutput(dst []byte, out Output) (int, error) {
 	mutation := out.MutationPresent || len(out.Mutation) != 0
 	replace := out.BodyReplacePresent || len(out.BodyReplace) != 0
 	spans := out.SpansPresent || len(out.Spans) != 0
+	headerOps := out.HeaderOpsPresent || len(out.HeaderOps) != 0
+	if headerOps && (mutation || spans || replace) {
+		return 0, errOutputHeaderOpsEffects
+	}
 	if mutation && replace {
 		return 0, errOutputEffects
 	}
@@ -57,13 +77,22 @@ func WriteOutput(dst []byte, out Output) (int, error) {
 	if spans && len(out.Spans)%8 != 0 {
 		return 0, errOutputSpansSize
 	}
+	if headerOps {
+		if len(out.HeaderOps)%4 != 0 {
+			return 0, errOutputHeaderOpsSize
+		}
+		if len(out.HeaderOps)/4 > MaxHeaderOps {
+			return 0, errOutputHeaderOpsCount
+		}
+	}
 	if len(out.State) > wire.MaxPayload ||
 		len(out.Spans) > wire.MaxPayload-len(out.State) ||
 		len(out.Mutation) > wire.MaxPayload-len(out.State)-len(out.Spans) ||
-		len(out.BodyReplace) > wire.MaxPayload-len(out.State)-len(out.Spans)-len(out.Mutation) {
+		len(out.HeaderOps) > wire.MaxPayload-len(out.State)-len(out.Spans)-len(out.Mutation) ||
+		len(out.BodyReplace) > wire.MaxPayload-len(out.State)-len(out.Spans)-len(out.Mutation)-len(out.HeaderOps) {
 		return 0, errOutputTooLarge
 	}
-	var sections [4]wire.SectionView
+	var sections [5]wire.SectionView
 	n := 0
 	if out.StatePresent || len(out.State) != 0 {
 		sections[n] = wire.SectionView{Kind: wire.SectionState, Size: len(out.State)}
@@ -75,6 +104,10 @@ func WriteOutput(dst []byte, out Output) (int, error) {
 	}
 	if spans {
 		sections[n] = wire.SectionView{Kind: wire.SectionSpans, Size: len(out.Spans)}
+		n++
+	}
+	if headerOps {
+		sections[n] = wire.SectionView{Kind: wire.SectionHeaderOps, Size: len(out.HeaderOps)}
 		n++
 	}
 	if replace {
@@ -101,6 +134,8 @@ func WriteOutput(dst []byte, out Output) (int, error) {
 			payload = out.Mutation
 		case wire.SectionSpans:
 			payload = out.Spans
+		case wire.SectionHeaderOps:
+			payload = out.HeaderOps
 		case wire.SectionBodyReplace:
 			payload = out.BodyReplace
 		}
@@ -134,12 +169,24 @@ func ParseOutput(win []byte) (Output, error) {
 			}
 			out.Spans = s.Bytes(win)
 			out.SpansPresent = true
+		case wire.SectionHeaderOps:
+			if s.Size%4 != 0 {
+				return Output{}, errOutputHeaderOpsSize
+			}
+			if s.Size/4 > MaxHeaderOps {
+				return Output{}, errOutputHeaderOpsCount
+			}
+			out.HeaderOps = s.Bytes(win)
+			out.HeaderOpsPresent = true
 		case wire.SectionBodyReplace:
 			out.BodyReplace = s.Bytes(win)
 			out.BodyReplacePresent = true
 		default:
 			return Output{}, errOutputCorrupt
 		}
+	}
+	if out.HeaderOpsPresent && (out.MutationPresent || out.SpansPresent || out.BodyReplacePresent) {
+		return Output{}, errOutputHeaderOpsEffects
 	}
 	if out.SpansPresent && (out.MutationPresent || out.BodyReplacePresent) {
 		return Output{}, errOutputSpansEffects
