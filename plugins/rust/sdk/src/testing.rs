@@ -29,6 +29,7 @@ const HDR_LEN: usize = 24;
 const ENTRY_LEN: usize = 16;
 const SEC_STATE: u16 = 5;
 const SEC_MUTATION: u16 = 6;
+const SEC_SPANS: u16 = 9;
 const SEC_BODY_REPLACE: u16 = 11;
 
 /// One fake event call.
@@ -138,6 +139,11 @@ pub struct Outcome<'a> {
     pub mutation: Option<&'a [u8]>,
     /// OUT section 5, the new state.
     pub state: Option<&'a [u8]>,
+    /// OUT section 9, the raw span records.
+    ///
+    /// The payload is consecutive little-endian `{off: u32, len: u32}` pairs;
+    /// [`spans`] decodes them. `None` when the policy wrote no spans section.
+    pub spans: Option<&'a [u8]>,
 }
 
 /// Runs `policy` against `test` and decodes the effect it wrote.
@@ -190,6 +196,7 @@ where
         body_replace: section(window, written, SEC_BODY_REPLACE),
         mutation: section(window, written, SEC_MUTATION),
         state: section(window, written, SEC_STATE),
+        spans: section(window, written, SEC_SPANS),
     }
 }
 
@@ -206,6 +213,31 @@ pub fn decode_state<T: State>(outcome: &Outcome<'_>) -> Result<T, crate::state::
         }),
         None => Err(crate::state::StateError::Missing),
     }
+}
+
+/// One decoded OUT section 9 record: a body range the kernel masks.
+///
+/// `off` counts from the start of the event body and `len` is the number of
+/// bytes; masking preserves the length, so the body layout is unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Span {
+    /// Byte offset from the start of the event body.
+    pub off: u32,
+    /// Number of bytes to mask.
+    pub len: u32,
+}
+
+/// Decodes a raw OUT section 9 payload into [`Span`] records.
+///
+/// Use it on [`Outcome::spans`] in native tests. This is a test decoder, not a
+/// production ABI path: it trusts the payload layout, reads consecutive
+/// little-endian `{off: u32, len: u32}` records, and ignores a trailing partial
+/// record instead of rejecting it. An absent section yields no records.
+pub fn spans(raw: Option<&[u8]>) -> impl Iterator<Item = Span> + '_ {
+    raw.unwrap_or(&[]).chunks_exact(8).map(|record| Span {
+        off: u32::from_le_bytes([record[0], record[1], record[2], record[3]]),
+        len: u32::from_le_bytes([record[4], record[5], record[6], record[7]]),
+    })
 }
 
 fn section<'a>(window: &'a [u8], written: usize, kind: u16) -> Option<&'a [u8]> {
@@ -235,6 +267,7 @@ mod tests {
     use super::*;
     use crate::caps;
     use crate::state::Bytes;
+    use std::vec::Vec;
 
     fn allow(_: &mut Ctx<'_>) -> Verdict {
         Verdict::ALLOW
@@ -270,6 +303,38 @@ mod tests {
             decode_state::<Bytes<4>>(&outcome),
             Ok(Bytes::new([9, 8, 7, 6]))
         );
+    }
+
+    #[test]
+    fn decodes_spans_written_by_the_policy() {
+        let mut out = [0u8; 96];
+        let mut scratch = [0u8; 96];
+        let test =
+            Test::new(Phase::RequestBody, b"secret", &mut out, &mut scratch).with_caps(caps::SPANS);
+        let outcome = run(test, |ctx| {
+            // `Out::spans` takes `(start, end)` body ranges, so (2, 5) encodes
+            // one record with `off = 2`, `len = 3`.
+            ctx.out().spans(&[(2, 5)]).unwrap();
+            Verdict::ALLOW
+        });
+        assert_eq!(outcome.spans, Some(&[2, 0, 0, 0, 3, 0, 0, 0][..]));
+        assert_eq!(
+            spans(outcome.spans).collect::<Vec<_>>(),
+            [Span { off: 2, len: 3 }]
+        );
+
+        let mut quiet_out = [0u8; 8];
+        let mut quiet_scratch = [0u8; 8];
+        let quiet = Test::new(
+            Phase::RequestBody,
+            b"secret",
+            &mut quiet_out,
+            &mut quiet_scratch,
+        )
+        .with_caps(caps::SPANS);
+        let untouched = run(quiet, |_| Verdict::ALLOW);
+        assert_eq!(untouched.spans, None);
+        assert_eq!(spans(untouched.spans).count(), 0);
     }
 
     #[test]
