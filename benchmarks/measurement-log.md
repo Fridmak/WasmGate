@@ -178,3 +178,79 @@ No value is chosen in P0, and no threshold is set in P0.
 | A4: stream-mode per-event allocations attributed | allocations per op are published (52 at 64 KiB); per-event attribution pending | `BenchmarkHeadersBody/stream` |
 | A5: read-size histogram recorded | instrumentation exists, distribution pending | `internal/proxy/relay/readsize_bench_test.go` |
 | A6: stand and schema committed, no threshold | done | this file |
+
+## Post-P4 local trend (not acceptance)
+
+One local session after P4: the new `redact` benchmarks and a repeat of the
+`FramedHoldback` harness. This is a trend snapshot only. The acceptance stand
+(the dedicated Yandex VM, section 8.1) was not available, no A/A band was
+measured, and none of these rows may decide a regression or fill a pending row
+above.
+
+| Field | Value |
+|---|---|
+| Date | 2026-12-10 |
+| Commit | HEAD `d6adca8` (`feature/harness-proxy-migration`) plus the new `redact/bench_test.go` and this section, uncommitted |
+| Host | HP Pavilion Gaming 15-ec0xxx laptop |
+| OS | Microsoft Windows 11 Pro 10.0.26300, 64-bit; OneDrive-backed working tree |
+| CPU | AMD Ryzen 5 3550H with Radeon Vega Mobile Gfx, 4 cores / 8 logical processors, 2.1 GHz base; `GOMAXPROCS` 8 (benchmark suffix `-8`) |
+| Go | go1.27.4 windows/amd64, `GOAMD64=v1` |
+| Stand | local developer host, no container and no WSL, not the acceptance VM |
+| Other load | agent harness and browser active, sampled CPU load 100% during the run; normal process priority |
+| Build cache | `GOCACHE` and `GOTMPDIR` redirected to `C:\Users\apbat\AppData\Local\Temp\opencode` because the configured `E:\dev\go-build` cache was unavailable |
+
+The two commands below ran separately, each with `-count=3`. The table reports
+the median and the full range of the three runs.
+
+```sh
+go test -run '^$' -bench 'BenchmarkApply(Spans|HeaderOps)$' -benchmem -count=3 ./internal/proxy/redact
+go test -run '^$' -bench 'BenchmarkFramedHoldback' -benchmem -count=3 ./internal/proxy/session
+```
+
+| Benchmark | ns/op median | ns/op range | MB/s median | MB/s range | allocs/op | B/op |
+|---|---:|---:|---:|---:|---:|---:|
+| `BenchmarkApplySpans/wire=4KiB` | 1012 | 994.9-1154 | 4047.6 | 3550.7-4117.0 | 0 | 0 |
+| `BenchmarkApplySpans/wire=64KiB` | 1491 | 1272-2706 | 43963.0 | 24217.9-51533.8 | 0 | 0 |
+| `BenchmarkApplyHeaderOps` | 55620 | 28416-75553 | 73.64 | 54.21-144.15 | 2 | 3136 |
+| `BenchmarkFramedHoldback/size=4KiB/hold=0` | 1624 | 1599-5510 | 2522.5 | 743.4-2561.6 | 3 | 528 |
+| `BenchmarkFramedHoldback/size=4KiB/hold=32` | 1111 | 1047-1245 | 3687.7 | 3290.2-3911.5 | 3 | 528 |
+| `BenchmarkFramedHoldback/size=64KiB/hold=0` | 25249 | 16655-29257 | 2595.6 | 2240.0-3934.9 | 3 | 528 |
+| `BenchmarkFramedHoldback/size=64KiB/hold=32` | 27321 | 17039-32843 | 2398.7 | 1995.4-3846.2 | 3 | 528 |
+
+What the rows measure:
+
+- `BenchmarkApplySpans` (`internal/proxy/redact/bench_test.go`) masks 16 spans
+  of 32 bytes on a framed wire of 4 KiB and 64 KiB; the payload is carried in
+  four runs with eight framing bytes between them. After the first iteration
+  the wire is already masked; `ApplySpans` never reads a wire byte and stores
+  `MaskByte` unconditionally, so each iteration performs the same validation
+  and stores. No per-iteration buffer copy is charged because production does
+  not copy the wire before redaction. The zero allocations match the
+  documented contract.
+- `BenchmarkApplyHeaderOps` (same file) applies eight masks and eight drops to
+  a 4 KiB request head with 32 headers. The index is rebuilt with
+  `envelope.SplitHeaders` on every iteration because `ApplyHeaderOps` reuses it
+  as scratch; that caller-side parse and the rebuilt head allocation are part
+  of the row, hence 2 allocs/op and 3136 B/op.
+- `BenchmarkFramedHoldback` (existing A50 harness) is repeated for context: 4
+  KiB and 64 KiB identity bodies in 2 KiB units, holdback 0 and 32. It measures
+  per-byte throughput only. Tail latency and memory were not measured.
+
+Status of the acceptance items:
+
+- Acceptance stand Yandex: not run.
+- A/A noise band: not measured. The spread in the table is host contention and
+  is not the band required by section 8.3: in a separate 200-iteration
+  diagnostic on the same host one of five samples averaged 588 us/op against
+  19-40 us/op in the other four.
+- Regression decision: impossible from this section. There is no interleaved
+  candidate/baseline pair, and the host was shared and loaded.
+- A30: the span benchmark exists, but the ratio against the non-mutating body
+  path was not measured in the same session. A30 remains pending.
+- A33: the header-ops benchmark exists, but the ratio against the pass-through
+  head was not measured in the same session. A33 remains pending.
+- A50: only a throughput repeat at 4 KiB and 64 KiB was taken; added latency
+  and memory for three body sizes were not measured. A50 remains pending.
+
+The pending rows in the tables above stay pending. No value in this section is
+an acceptance result.
