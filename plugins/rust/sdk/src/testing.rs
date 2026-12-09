@@ -30,6 +30,7 @@ const ENTRY_LEN: usize = 16;
 const SEC_STATE: u16 = 5;
 const SEC_MUTATION: u16 = 6;
 const SEC_SPANS: u16 = 9;
+const SEC_HEADER_OPS: u16 = 10;
 const SEC_BODY_REPLACE: u16 = 11;
 
 /// One fake event call.
@@ -144,6 +145,12 @@ pub struct Outcome<'a> {
     /// The payload is consecutive little-endian `{off: u32, len: u32}` pairs;
     /// [`spans`] decodes them. `None` when the policy wrote no spans section.
     pub spans: Option<&'a [u8]>,
+    /// OUT section 10, the raw header-op records.
+    ///
+    /// The payload is consecutive `{op: u8, reserved: u8, index: u16}` records
+    /// with the index little-endian; [`header_ops`] decodes them. `None` when
+    /// the policy wrote no header-ops section.
+    pub header_ops: Option<&'a [u8]>,
 }
 
 /// Runs `policy` against `test` and decodes the effect it wrote.
@@ -197,6 +204,7 @@ where
         mutation: section(window, written, SEC_MUTATION),
         state: section(window, written, SEC_STATE),
         spans: section(window, written, SEC_SPANS),
+        header_ops: section(window, written, SEC_HEADER_OPS),
     }
 }
 
@@ -238,6 +246,23 @@ pub fn spans(raw: Option<&[u8]>) -> impl Iterator<Item = Span> + '_ {
         off: u32::from_le_bytes([record[0], record[1], record[2], record[3]]),
         len: u32::from_le_bytes([record[4], record[5], record[6], record[7]]),
     })
+}
+
+/// Decodes a raw OUT section 10 payload into [`HeaderOp`](crate::HeaderOp)
+/// records.
+///
+/// Use it on [`Outcome::header_ops`] in native tests. This is a test decoder,
+/// not a production ABI path: it trusts the payload layout, reads consecutive
+/// `{op: u8, reserved: u8, index: u16 little-endian}` records, ignores the
+/// reserved byte, and drops a trailing partial record instead of rejecting it.
+/// An absent section yields no records.
+pub fn header_ops(raw: Option<&[u8]>) -> impl Iterator<Item = crate::HeaderOp> + '_ {
+    raw.unwrap_or(&[])
+        .chunks_exact(4)
+        .map(|record| crate::HeaderOp {
+            op: record[0],
+            index: u16::from_le_bytes([record[2], record[3]]),
+        })
 }
 
 fn section<'a>(window: &'a [u8], written: usize, kind: u16) -> Option<&'a [u8]> {
@@ -335,6 +360,38 @@ mod tests {
         let untouched = run(quiet, |_| Verdict::ALLOW);
         assert_eq!(untouched.spans, None);
         assert_eq!(spans(untouched.spans).count(), 0);
+    }
+
+    #[test]
+    fn decodes_header_ops_written_by_the_policy() {
+        let mut out = [0u8; 96];
+        let mut scratch = [0u8; 96];
+        let test = Test::new(Phase::RequestHeaders, b"", &mut out, &mut scratch)
+            .with_caps(caps::HEADER_OPS);
+        let outcome = run(test, |ctx| {
+            ctx.out()
+                .header_ops(&[crate::HeaderOp::mask(2), crate::HeaderOp::drop(7)])
+                .unwrap();
+            Verdict::ALLOW
+        });
+        assert_eq!(outcome.header_ops, Some(&[1, 0, 2, 0, 2, 0, 7, 0][..]));
+        assert_eq!(
+            header_ops(outcome.header_ops).collect::<Vec<_>>(),
+            [crate::HeaderOp::mask(2), crate::HeaderOp::drop(7)]
+        );
+
+        let mut quiet_out = [0u8; 8];
+        let mut quiet_scratch = [0u8; 8];
+        let quiet = Test::new(
+            Phase::RequestHeaders,
+            b"",
+            &mut quiet_out,
+            &mut quiet_scratch,
+        )
+        .with_caps(caps::HEADER_OPS);
+        let untouched = run(quiet, |_| Verdict::ALLOW);
+        assert_eq!(untouched.header_ops, None);
+        assert_eq!(header_ops(untouched.header_ops).count(), 0);
     }
 
     #[test]
