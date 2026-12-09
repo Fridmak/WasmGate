@@ -44,6 +44,9 @@ fn inspect(call: v4::Call, event: v4::Event<'_>, out: &mut v4::Output<'_>) -> i3
         v4::Phase::ResponseHeaders => response_head(&event, out),
         v4::Phase::ResponseBody => response_body(&event, out),
         v4::Phase::Opaque => false,
+        // The body guard does not opt into phase 6; fail closed if a
+        // listener ever pairs it with sse: events.
+        v4::Phase::SseEvent => false,
     };
     if ok {
         v4::ALLOW

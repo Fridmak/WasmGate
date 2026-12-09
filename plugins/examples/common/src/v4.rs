@@ -14,6 +14,7 @@ pub const CAP_OPAQUE: i64 = 1 << 6;
 pub const CAP_MUTATION: i64 = 1 << 7;
 pub const CAP_LIFECYCLE: i64 = 1 << 8;
 pub const CAP_RATE_COUNTERS: i64 = 1 << 12;
+pub const CAP_SSE_EVENTS: i64 = 1 << 13;
 pub const CAP_BODY_REPLACE: i64 = 1 << 14;
 pub const CAP_HTTP_HEADERS: i64 = CAP_HEADER_INDEX | CAP_START_LINE;
 
@@ -28,6 +29,8 @@ pub enum Phase {
     ResponseHeaders = 3,
     ResponseBody = 4,
     Opaque = 5,
+    /// One complete text/event-stream event of the response body (phase 6).
+    SseEvent = 6,
 }
 
 impl TryFrom<i32> for Phase {
@@ -40,6 +43,7 @@ impl TryFrom<i32> for Phase {
             3 => Ok(Self::ResponseHeaders),
             4 => Ok(Self::ResponseBody),
             5 => Ok(Self::Opaque),
+            6 => Ok(Self::SseEvent),
             _ => Err(()),
         }
     }
