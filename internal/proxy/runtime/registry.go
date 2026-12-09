@@ -82,6 +82,9 @@ type PluginPipeline struct {
 	// payload. SSE dispatches phase 6 for text/event-stream responses.
 	Chunked bool
 	SSE     bool
+	// Overlap is the number of already-forwarded body bytes prepended to body
+	// events. It is resolved from overlap_bytes and requires CapOverlap.
+	Overlap int
 	// HeadPolicy, StateScope and StateModel apply to PluginHTTP only.
 	HeadPolicy session.HeadPolicy
 	StateScope session.StateScope
@@ -207,6 +210,19 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		opts.InCap, opts.OutCap = abi4.BufferedWindow(max)
 	default:
 		return p, opts, fmt.Errorf("unsupported body_mode %q", pc.BodyMode)
+	}
+	if pc.OverlapBytes < 0 || pc.OverlapBytes > abi4.MaxOverlap {
+		return p, opts, fmt.Errorf("overlap_bytes must be between 0 and %d", abi4.MaxOverlap)
+	}
+	if pc.OverlapBytes > 0 {
+		if !p.Body {
+			return p, opts, errors.New("overlap_bytes requires body_policy")
+		}
+		if p.Buffered {
+			return p, opts, errors.New("overlap_bytes cannot be combined with body_mode buffered")
+		}
+		p.Overlap = pc.OverlapBytes
+		opts.RequiredCaps |= abi4.CapOverlap
 	}
 	return p, opts, nil
 }
@@ -351,6 +367,7 @@ func samePluginConfig(a, b config.PluginConfig) bool {
 		a.StateModel == b.StateModel &&
 		a.BodyMode == b.BodyMode &&
 		a.MaxBufferedBody == b.MaxBufferedBody &&
+		a.OverlapBytes == b.OverlapBytes &&
 		a.Chunked == b.Chunked &&
 		a.SSE == b.SSE &&
 		a.HookBudgetPerConn == b.HookBudgetPerConn &&

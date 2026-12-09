@@ -6,6 +6,10 @@ package plan
 // capability, one separate OUT window. The engine reads at most InCap and
 // OutCap bytes from them; the guest's exports must be at least that large.
 const (
+	// MaxOverlap is the largest number of already-seen body bytes the kernel
+	// may prepend to one body event. It bounds both the guest view and the
+	// per-connection overlap storage (two directions).
+	MaxOverlap = 64
 	// DefaultInWindow is the engine's default IN window. It fits one 32 KiB
 	// relay unit plus the envelope, which is what opaque and framed body
 	// events use.

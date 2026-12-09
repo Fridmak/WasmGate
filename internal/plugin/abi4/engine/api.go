@@ -60,6 +60,7 @@ const (
 	CapMutation    = plan.CapMutation
 	CapLifecycle   = plan.CapLifecycle
 
+	CapOverlap      = plan.CapOverlap
 	CapRateCounters = plan.CapRateCounters
 	CapSSEEvents    = plan.CapSSEEvents
 	CapBodyReplace  = plan.CapBodyReplace
@@ -68,6 +69,7 @@ const (
 	VerdictDeny  = plan.VerdictDeny
 
 	MaxStateSlot = state.MaxStateSlot
+	MaxOverlap   = plan.MaxOverlap
 )
 
 func Write(dst []byte, ev Event) (int, error) { return envelope.Write(dst, ev) }

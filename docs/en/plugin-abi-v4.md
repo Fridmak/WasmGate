@@ -33,6 +33,7 @@ are invalid. Route and deny verdicts never apply OUT effects.
 | 6 | `CapOpaque` | Opaque stream phase |
 | 7 | `CapMutation` | Produce a replacement in OUT; the listener must also opt in |
 | 8 | `CapLifecycle` | Lifecycle plan with at least one lifecycle hook |
+| 11 | `CapOverlap` | IN section 7: the already-forwarded prefix of a body event |
 | 12 | `CapRateCounters` | Kernel rate-limit snapshot on pre-dial events |
 | 13 | `CapSSEEvents` | Phase 6 events on `text/event-stream` responses |
 | 14 | `CapBodyReplace` | Produce OUT section 11, the complete replacement body of a buffered message |
@@ -56,7 +57,8 @@ SDK's `wg_v4_plugin_window!(caps, handler, in_len, out_len)` macro declares
 explicit windows; `wg_v4_plugin!` keeps the 44 KiB / 4 KiB pair for framed
 guests, which is too small for a buffered replacement. `Event::whole_body()`
 returns the complete body of a buffered event and `Output::body_replace(body)`
-writes section 11.
+writes section 11. Overlap is not available in buffered mode: a buffered body
+has no unit boundary, so `overlap_bytes` is refused with `body_mode: buffered`.
 
 With `chunked: decode`, a chunked body is decoded for inspection but forwarded
 as the original wire bytes: chunk-size lines, CRLF and the terminating chunk are
@@ -140,10 +142,12 @@ header index is capped at 512 entries by the engine.
 | 4 | Connection info | Outside the arena, after it |
 | 5 | State | In the arena, after the blob in IN; optional in OUT |
 | 6 | Replacement | OUT arena only |
+| 7 | Overlap | IN arena, after state: `u32` length plus the repeated prefix |
 | 8 | Counters | Outside the arena, after it |
 | 11 | Body replacement | OUT arena only |
 
-`count` is zero on known sections other than the header index. Mutation
+`count` is zero on known sections other than the header index. The IN blob may
+start with an overlap prefix; see the section 7 contract below. Mutation
 (section 6) and body replacement (section 11) are mutually exclusive in one
 event. Body replacement carries the complete message body of a `buffered`
 listener; the kernel validates it against `max_buffered_body`, recomputes
@@ -178,3 +182,42 @@ be stricter than the configured limits; a zero component means that limiter is
 not configured. Unknown IN sections may be skipped after structural validation.
 Unknown OUT sections are rejected. OUT is copied to host memory before the
 instance is reused.
+
+## Cross-unit overlap (section 7)
+
+A listener with `overlap_bytes: N` (1..64) keeps the last `N` fresh body bytes
+of each direction and prepends them to the next body event. This is how a guest
+matches a pattern that crosses a unit or chunk boundary without maintaining its
+own prefix state. The guest must declare bit 11 (`CapOverlap`); a listener with
+`overlap_bytes > 0` refuses a module without the bit at load time, and a guest
+that receives section 7 without the bit is refused at run time.
+
+The overlap is carried over the whole direction, not only over the previous
+unit. After a unit larger than `N`, only its tail survives, and the next unit
+appends to that tail. The window is reset at every message boundary, so bytes
+from one request or response are never presented to another.
+
+For a body event the IN blob is **one contiguous payload**: its first
+`overlap_len` bytes are the already-forwarded prefix and the remaining bytes
+are fresh. Section 7 repeats the boundary explicitly: its payload is a
+little-endian `u32 overlap_len` followed by the same `overlap_len` bytes. It is
+written only when `overlap_len > 0`, after state (kind 5) and before counters
+(kind 8), and lives in the arena. `count` is zero. The parser rejects
+`overlap_len > 64`, `overlap_len > len(blob)`, a section size other than
+`4 + overlap_len`, and a section prefix that differs from the blob prefix.
+
+The fresh tail is `blob[overlap_len..]`. The proxy forwards only the fresh
+bytes: the overlap was already sent in an earlier unit and is never forwarded a
+second time (I13.1). A same-length mutation applies to the fresh tail only, so a
+replacement has `len(blob) - overlap_len` bytes. The Rust SDK exposes
+`Event::overlap_len()`, `Event::overlap()`, `Event::fresh()` and the
+`wg-sdk` `Ctx::payload()` view, which searches across the boundary.
+
+Overlap is detection-only. The kernel does not mask a match that touches the
+overlap and cannot rewrite bytes that already left the proxy. A guest that
+finds such a match must return `DENY` (I13.3), closing the connection before
+the fresh bytes are forwarded. Holdback, which withholds the tail so a match
+can be masked, is a separate opt-in mechanism and is not part of
+`overlap_bytes`. A secret longer than the configured window can be missed; the
+maximum is 64 bytes, so detection is complete for secrets up to that length
+only when `overlap_bytes >= len(secret) - 1`.

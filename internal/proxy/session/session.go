@@ -108,6 +108,10 @@ type Options struct {
 	Mutation MutationMode
 	// BodyMode selects framed streaming or whole-message buffering.
 	BodyMode BodyMode
+	// Overlap is the number of already-seen body bytes prepended to each body
+	// event. It is zero or 1..MaxOverlap, requires a body policy, and is not
+	// available with BodyBuffered.
+	Overlap int
 	// Chunked accepts Transfer-Encoding: chunked bodies and inspects their
 	// decoded payload. It is resolved from the listener's chunked key.
 	Chunked bool
@@ -264,6 +268,8 @@ var (
 	errSSEBuffered    = errors.New("proxy: sse events cannot be combined with body_mode buffered")
 	errSSEMutation    = errors.New("proxy: sse events cannot be combined with mutation_policy replace")
 	errChunkedBuffer  = errors.New("proxy: chunked decoding cannot be combined with body_mode buffered")
+	errOverlapPolicy  = errors.New("proxy: overlap requires a body policy")
+	errOverlapBuffer  = errors.New("proxy: overlap cannot be combined with body_mode buffered")
 )
 
 // Session is one HTTP/1 connection under inspection. It is created before the
@@ -281,6 +287,7 @@ type Session struct {
 	first   firstRequest
 	ready   bool
 	closed  bool
+	overlap [numDirections]overlapState
 }
 
 type firstRequest struct {
@@ -325,6 +332,15 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 	if o.BodyMode != BodyFramed && o.BodyMode != BodyBuffered {
 		return nil, fmt.Errorf("proxy: invalid body mode %d", o.BodyMode)
 	}
+	if o.Overlap < 0 || o.Overlap > abi4.MaxOverlap {
+		return nil, fmt.Errorf("proxy: invalid overlap %d, maximum is %d", o.Overlap, abi4.MaxOverlap)
+	}
+	if o.Overlap > 0 && o.Body == BodyNone {
+		return nil, errOverlapPolicy
+	}
+	if o.Overlap > 0 && o.BodyMode == BodyBuffered {
+		return nil, errOverlapBuffer
+	}
 	if o.SSE && o.BodyMode == BodyBuffered {
 		return nil, errSSEBuffered
 	}
@@ -357,6 +373,9 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 		return nil, fmt.Errorf("proxy: invalid inspect timeout %s", o.InspectTimeout)
 	}
 	s := &Session{eng: eng, call: eng, o: o, connID: connID, metrics: metrics}
+	for i := range s.overlap {
+		s.overlap[i].limit = o.Overlap
+	}
 	st, err := newStates(eng, o)
 	if err != nil {
 		return nil, err

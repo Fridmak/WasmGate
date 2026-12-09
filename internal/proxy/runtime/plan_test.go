@@ -232,6 +232,59 @@ func TestV4FeatureMatrix(t *testing.T) {
 	}
 }
 
+// TestResolveOverlapPipeline covers the registry-side mapping and fail-fast
+// rules for overlap_bytes, including a programmatic config without Validate.
+func TestResolveOverlapPipeline(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mutate   func(*config.PluginConfig)
+		want     int
+		required bool
+		wantErr  bool
+	}{
+		{name: "disabled", mutate: func(pc *config.PluginConfig) { pc.BodyPolicy = config.BodyPolicyBoth }},
+		{name: "enabled", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.OverlapBytes = 64
+		}, want: 64, required: true},
+		{name: "no body", mutate: func(pc *config.PluginConfig) { pc.OverlapBytes = 8 }, wantErr: true},
+		{name: "negative", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.OverlapBytes = -1
+		}, wantErr: true},
+		{name: "above maximum", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.OverlapBytes = abi4.MaxOverlap + 1
+		}, wantErr: true},
+		{name: "buffered", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.BodyMode = config.BodyModeBuffered
+			pc.OverlapBytes = 8
+		}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			tc.mutate(&pc)
+			pipeline, opts, err := resolvePluginPlan(pc)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolve accepted %+v (pipeline %+v)", pc, pipeline)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if pipeline.Overlap != tc.want {
+				t.Fatalf("pipeline overlap = %d, want %d", pipeline.Overlap, tc.want)
+			}
+			if got := opts.RequiredCaps&abi4.CapOverlap != 0; got != tc.required {
+				t.Fatalf("required CapOverlap = %v, want %v (caps %#x)", got, tc.required, opts.RequiredCaps)
+			}
+		})
+	}
+}
+
 // TestResolveBufferedPipeline covers the registry-side fail-fast rules for
 // body_mode buffered, including the default limit and window derivation.
 func TestResolveBufferedPipeline(t *testing.T) {

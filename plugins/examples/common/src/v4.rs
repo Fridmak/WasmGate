@@ -13,6 +13,7 @@ pub const CAP_STATE_OUT: i64 = 1 << 5;
 pub const CAP_OPAQUE: i64 = 1 << 6;
 pub const CAP_MUTATION: i64 = 1 << 7;
 pub const CAP_LIFECYCLE: i64 = 1 << 8;
+pub const CAP_OVERLAP: i64 = 1 << 11;
 pub const CAP_RATE_COUNTERS: i64 = 1 << 12;
 pub const CAP_SSE_EVENTS: i64 = 1 << 13;
 pub const CAP_BODY_REPLACE: i64 = 1 << 14;
@@ -84,6 +85,7 @@ const SEC_STRIDE: usize = 16;
 const MAX_SECTIONS: usize = 8;
 const MAX_ENTRIES: usize = 8192;
 const MAX_PAYLOAD: usize = 1 << 30;
+const MAX_OVERLAP: usize = 64;
 const ENTRY_LEN: usize = 16;
 const START_LEN: usize = 24;
 const CONN_LEN: usize = 80;
@@ -94,6 +96,7 @@ const SEC_START: u16 = 3;
 const SEC_CONN: u16 = 4;
 const SEC_STATE: u16 = 5;
 const SEC_MUTATION: u16 = 6;
+const SEC_OVERLAP: u16 = 7;
 const SEC_COUNTERS: u16 = 8;
 const SEC_BODY_REPLACE: u16 = 11;
 
@@ -218,6 +221,8 @@ pub struct Event<'a> {
     start: Option<StartLine<'a>>,
     conn: Option<ConnInfo<'a>>,
     counters: Option<Counters>,
+    overlap: &'a [u8],
+    overlap_len: usize,
     payload_len: usize,
 }
 
@@ -296,6 +301,8 @@ impl<'a> Event<'a> {
             start: None,
             conn: None,
             counters: None,
+            overlap: &[],
+            overlap_len: 0,
             payload_len: blob.bytes.len(),
         };
         for &s in &env.sections[1..env.count] {
@@ -309,6 +316,24 @@ impl<'a> Event<'a> {
                         return None;
                     }
                     event.state = Some(data);
+                }
+                SEC_OVERLAP => {
+                    if s.count != 0
+                        || s.len < 4
+                        || s.offset < blob.base + blob.bytes.len()
+                        || s.offset + s.len > env.arena.end
+                    {
+                        return None;
+                    }
+                    let n = u32_at(data, 0)?;
+                    if n > MAX_OVERLAP || n > blob.bytes.len() || s.len != 4 + n {
+                        return None;
+                    }
+                    if data.get(4..)? != blob.bytes.get(..n)? {
+                        return None;
+                    }
+                    event.overlap = data.get(4..4 + n)?;
+                    event.overlap_len = n;
                 }
                 SEC_INDEX => {
                     if s.offset < env.arena.end
@@ -385,6 +410,25 @@ impl<'a> Event<'a> {
 
     pub fn blob(&self) -> &'a [u8] {
         self.blob.bytes
+    }
+
+    /// Number of leading blob bytes that were already forwarded in an earlier
+    /// body unit. Zero when the listener has no `overlap_bytes` or the event is
+    /// the first unit of a message.
+    pub const fn overlap_len(&self) -> usize {
+        self.overlap_len
+    }
+
+    /// The already-forwarded prefix of the body event. It is the same byte
+    /// sequence as `blob()[..overlap_len()]` and is never forwarded again.
+    pub const fn overlap(&self) -> &'a [u8] {
+        self.overlap
+    }
+
+    /// The fresh bytes of the event: `blob()[overlap_len()..]`. This is the
+    /// part the proxy will forward after an allow verdict.
+    pub fn fresh(&self) -> &'a [u8] {
+        &self.blob.bytes[self.overlap_len..]
     }
 
     /// The complete message body of one `body_mode: buffered` body event.
@@ -1007,5 +1051,55 @@ mod tests {
         let raw = input();
         let e = Event::parse(&raw).unwrap();
         assert_eq!(e.whole_body(), e.blob());
+    }
+
+    fn overlap_input() -> [u8; 96] {
+        // blob(14) | overlap(4 + 8), all inside a 28-byte arena.
+        let mut raw = [0u8; 96];
+        put_header(&mut raw, MAGIC_IN, 88, 2, 56, 28);
+        put_section(&mut raw, 0, SEC_BLOB, 56, 14, 0);
+        put_section(&mut raw, 1, SEC_OVERLAP, 72, 12, 0);
+        raw[56..70].copy_from_slice(b"01234567abcdef");
+        put32(&mut raw, 72, 8);
+        raw[76..84].copy_from_slice(b"01234567");
+        raw
+    }
+
+    #[test]
+    fn reads_overlap_and_fresh_views() {
+        let raw = overlap_input();
+        let e = Event::parse(&raw).unwrap();
+        assert_eq!(e.blob(), b"01234567abcdef");
+        assert_eq!(e.overlap_len(), 8);
+        assert_eq!(e.overlap(), b"01234567");
+        assert_eq!(e.fresh(), b"abcdef");
+        assert_eq!(SEC_OVERLAP, 7);
+        assert_eq!(CAP_OVERLAP, 1 << 11);
+    }
+
+    #[test]
+    fn rejects_malformed_overlap() {
+        let mut raw = overlap_input();
+        put32(&mut raw, 72, 9); // length above the blob
+        assert!(Event::parse(&raw).is_none());
+
+        let mut raw = overlap_input();
+        put32(&mut raw, 72, 65); // length above the ABI maximum
+        assert!(Event::parse(&raw).is_none());
+
+        let mut raw = overlap_input();
+        put32(&mut raw, HDR_LEN + SEC_STRIDE + 8, 11); // size does not match
+        assert!(Event::parse(&raw).is_none());
+
+        let mut raw = overlap_input();
+        raw[76] ^= 0xff; // prefix differs from the blob
+        assert!(Event::parse(&raw).is_none());
+    }
+
+    #[test]
+    fn rejects_overlap_outside_the_arena() {
+        let mut raw = overlap_input();
+        put_section(&mut raw, 1, SEC_OVERLAP, 56, 12, 0); // overlaps the blob
+        assert!(Event::parse(&raw).is_none());
     }
 }

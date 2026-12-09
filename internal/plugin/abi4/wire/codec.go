@@ -18,6 +18,7 @@ const (
 	SectionConnInfo    = 4
 	SectionState       = 5
 	SectionMutation    = 6
+	SectionOverlap     = 7
 	SectionCounters    = 8
 	SectionBodyReplace = 11
 )
