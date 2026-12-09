@@ -1,8 +1,9 @@
 # Harness Proxy Migration Plan
 
-> **Temporary tracking (2026-12-09).** This plan is committed on feature branches only, so that every agent and
-> reviewer reads the same revision. It must be deleted before the migration merges to `main`: remove this file and
-> the `docs/plans/` directory with it. The durable record stays in
+> **Temporary tracking (2026-12-09, revised 2026-12-10).** This plan is committed on feature branches only, so that
+> every agent and reviewer reads the same revision. It is not part of the product documentation: before the migration
+> merges to `main`, move this file to the gitignored `local/` directory as `local/harness-proxy-migration.md` and
+> remove `docs/plans/` from the tree. The durable record stays in
 > `docs/adr/0001-harness-proxy-migration.md`.
 
 Status: draft for review, revision 4.
