@@ -1,42 +1,14 @@
 # secret_redact
 
-ABI v4 reference guest for `body_mode: buffered` (C15), written on `wg-sdk`.
-It receives exactly one `First | Last` body event per message, masks the string
-values of declared secret keys with `*`, and returns the complete body through
-OUT section 11. The kernel recomputes `Content-Length`.
+ABI v4 reference guest for span redaction (C1), written on `wg-sdk`. It scans a
+complete buffered body and names the byte ranges of declared secret string
+values through OUT section 9. The kernel masks those ranges with `*` in place,
+so the body length and `Content-Length` stay unchanged.
 
-The same guest covers cross-unit detection (C13): it declares `CapOverlap`, and
-when a body event is not the single buffered event it scans `overlap + fresh`
-for a quoted declared key. A match that starts in the overlap or crosses the
-boundary is a `DENY`; the guest does not try to mask bytes that were already
-forwarded (I13.3). The window is `overlap_bytes: 1..64`; detection is complete
-for a key of length L when the window is at least L-1 bytes. `body_mode:
-buffered` and `overlap_bytes > 0` are mutually exclusive, so a listener uses
-one mode or the other.
-
-The ABI carries no per-listener mode flag, so a framed body that arrives as one
-`First | Last` event is indistinguishable from the buffered contract; the guest
-takes the masking path in that case. Overlap detection applies when the body
-spans at least two events. This is a property of the reference guest, not of the
-kernel.
-
-Masked keys: `password`, `token`, `secret`, `api_key`, `authorization`,
-`access_token`, `refresh_token` (case-insensitive). Only string values are
-masked; numbers, booleans, `null`, objects and arrays are left unchanged. Keys
-are compared in their raw JSON spelling, so an escaped spelling such as
-`pass\u0077ord` is not recognized. This is a reference guest for the buffered
-ABI, not a general redaction policy engine.
-
-The policy uses `wg_sdk::matcher::Matcher` for the key set and
-`wg_sdk::json::strings` for the string-literal scan. It preserves length by
-masking the raw bytes between the quotes. The scanner validates string
-escapes, bracket balance and empty members; it is not a full JSON parser, so a
-body that is structurally malformed is denied, while a body with a grammar
-error outside those checks (for example a leading zero in a number) may pass.
-A body larger than 32 KiB is denied.
-
-`wg_sdk::plugin!` exports an 80 KiB IN window and a 40 KiB OUT window, which
-fit the kernel windows derived from `max_buffered_body: 32768`.
+The guest declares `CapSpans` and requires a listener with the `redact`
+mutation policy. It no longer declares `CapBodyReplace` and returns no body
+replacement. A listener without the policy rejects the spans section; a guest
+without the capability is denied by the kernel.
 
 ```yaml
 plugin:
@@ -45,11 +17,19 @@ plugin:
   head_policy: each
   body_policy: both
   body_mode: buffered
+  mutation_policy: redact
   max_buffered_body: 32768
   hook_budget_per_conn: 250ms
 ```
 
-For cross-unit detection instead of buffering:
+The same guest covers cross-unit detection (C13) in framed mode: it declares
+`CapOverlap`, and when a body event is not a single complete event with an empty
+overlap it scans `overlap + fresh` for a quoted declared key. A match is a
+`DENY`; the guest does not try to mask bytes that were already forwarded
+(I13.3). Detection is complete for a key of length L when `overlap_bytes` is at
+least L-1 bytes; the configured maximum is 64. `body_mode: buffered` and
+`overlap_bytes > 0` are mutually exclusive, so a listener uses one mode or the
+other.
 
 ```yaml
 plugin:
@@ -61,13 +41,39 @@ plugin:
   hook_budget_per_conn: 250ms
 ```
 
-The fixtures include a key cut between two units
-(`06_overlap_deny_split_key.json`) and a unit pair without a complete key
-(`07_overlap_allow_without_key.json`).
+The ABI carries no per-listener mode flag, so a framed body that arrives as one
+`First | Last` event with no overlap is indistinguishable from the buffered
+contract; the guest takes the span path in that case. Detection-only applies to
+every other shape: a multi-unit stream, or any event with an overlap prefix.
 
-The policy is about 40 lines; the native tests cover masking, nesting, every
-offset, malformed bodies, the scratch limit and idempotence. Build and test
-from `plugins/rust/examples`:
+Masked keys: `password`, `token`, `secret`, `api_key`, `authorization`,
+`access_token`, `refresh_token` (case-insensitive). Only string values are
+named; numbers, booleans, `null`, objects and arrays are left unchanged, and an
+empty string value produces no record. Keys are compared in their raw JSON
+spelling, so an escaped spelling such as `pass\u0077ord` is not recognized.
+Keys match by exact name, not by substring, and nesting arms only the direct
+value of a key.
+
+The policy uses `wg_sdk::matcher::Matcher` for the key set and
+`wg_sdk::json::strings` for the string-literal scan. A value longer than 1024
+bytes is split into consecutive records of at most 1024 bytes. More than 128
+records deny the event. The scanner validates string escapes, bracket balance
+and empty members; it is not a full JSON parser, so a body that is structurally
+malformed is denied, while a body with a grammar error outside those checks (for
+example a leading zero in a number) may pass. A body larger than 32 KiB is
+denied.
+
+`wg_sdk::plugin!` exports an 80 KiB IN window and a 40 KiB OUT window, which
+fit the kernel windows derived from `max_buffered_body: 32768`.
+
+The fixtures cover masking in request and response bodies, nesting and
+case-insensitive keys, non-string and empty values, malformed JSON, and a key
+cut between two units (`06_overlap_deny_split_key.json`) with a unit pair
+without a complete key (`07_overlap_allow_without_key.json`).
+
+The native tests cover masking, nesting, every offset, malformed bodies, the
+body and span limits, long-value splitting and idempotence. Build and test from
+`plugins/rust/examples`:
 
 ```bash
 cargo build --locked --workspace --release --target wasm32-unknown-unknown

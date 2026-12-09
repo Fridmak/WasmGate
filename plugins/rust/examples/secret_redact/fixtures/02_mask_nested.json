@@ -1,10 +1,10 @@
 {
   "name": "mask-nested",
   "phase": "request_body",
-  "body_replace": true,
+  "spans": true,
   "block": "eyJhdXRoIjp7InRva2VuIjoiYWJjMTIzIn0sIml0ZW1zIjpbeyJzZWNyZXQiOiJzM2NyM3QifV0sIm9rIjp0cnVlfQ==",
   "expect": {
     "verdict": "allow",
-    "body_replace": "eyJhdXRoIjp7InRva2VuIjoiKioqKioqIn0sIml0ZW1zIjpbeyJzZWNyZXQiOiIqKioqKioifV0sIm9rIjp0cnVlfQ=="
+    "spans": [{"start": 18, "end": 24}, {"start": 47, "end": 53}]
   }
 }

@@ -4,7 +4,8 @@ These Rust `no_std` guests are built for `wasm32-unknown-unknown` without WASI.
 The adjacent `.wasm` files are prebuilt; Rust is only needed to rebuild them.
 The [showcase config](../../configs/showcase.yaml) demonstrates the L4 and L7
 guests on loopback; the buffered `secret_redact` guest needs `body_mode:
-buffered` and is exercised by the [integration matrix](../../deployments/scenarios/06-integration-matrix/).
+buffered` with `mutation_policy: redact` and is exercised by the
+[integration matrix](../../deployments/scenarios/06-integration-matrix/).
 They are examples, not a production authentication or WAF boundary.
 
 | Guest | Mode | Demonstrates |
@@ -18,7 +19,7 @@ They are examples, not a production authentication or WAF boundary.
 | `protocol_router` | `once` | First-read classification to `[tls, http, ssh, postgres, redis]` |
 | `redis_guard` | `stream` | Inspect the first command in a client chunk, not a complete Redis ACL |
 | `stream_guard` | `stream` | Read-only byte signature inspection, no reassembly |
-| `secret_redact` | `http`, `body_policy: both`, `body_mode: buffered` | Mask declared JSON string fields in a whole message on `wg-sdk` |
+| `secret_redact` | `http`, `body_policy: both`, `body_mode: buffered`, `mutation_policy: redact` | Name declared JSON string fields for span masking in a whole message on `wg-sdk` |
 
 `http_body_guard` replaces ASCII digits with `*` only in an identity-encoded,
 `text/plain` 200 response bearing `X-WG-Mask-Digits: yes`. It demonstrates the

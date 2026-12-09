@@ -2,6 +2,7 @@
   "name": "overlap-allow-without-a-key",
   "phase": "request_body",
   "flags": ["last"],
+  "spans": true,
   "block": "WFlaIl19",
   "overlap": "eyJwYXNz",
   "expect": {

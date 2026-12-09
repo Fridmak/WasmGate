@@ -1,20 +1,23 @@
-//! `secret_redact` masks declared JSON fields in a whole buffered message body
-//! and detects them across body-unit boundaries in framed mode.
+//! `secret_redact` masks declared JSON fields in a buffered message body and
+//! detects them across body-unit boundaries in framed mode.
 //!
-//! The guest is the ABI v4 conformance target for C15: it declares
-//! `CapBodyReplace`, receives exactly one `First | Last` body event per message
-//! under `body_mode: buffered`, and returns the complete rewritten body through
-//! OUT section 11. The kernel recomputes `Content-Length`.
+//! The guest is the ABI v4 conformance target for C1: it declares `CapSpans`,
+//! receives exactly one `First | Last` body event per message under
+//! `body_mode: buffered`, and returns the fresh-body ranges of secret string
+//! values through OUT section 9. The kernel masks those ranges in place, so the
+//! body length and `Content-Length` stay unchanged.
 //!
 //! A listener with `overlap_bytes > 0` (C13) sends more than one body event and
 //! declares `CapOverlap`. The policy then works in detection-only mode: it
 //! scans `overlap + fresh` for a quoted secret key and returns `DENY` when one
 //! is present. It does not try to mask bytes that were already forwarded (I13.3).
 //!
-//! The policy masks the raw bytes of string values whose object key is in
-//! [`SECRET_KEYS`] with `*`. Length is preserved, which keeps every occurrence
-//! aligned and makes the replacement easy to check. A body that is
-//! structurally malformed, or is larger than [`MAX_BODY`], is denied.
+//! The policy names the raw bytes of string values whose object key is in
+//! [`SECRET_KEYS`] for masking with `*`. Length is preserved, which keeps every
+//! occurrence aligned and makes the replacement easy to check. A value longer
+//! than [`MAX_SPAN_LEN`] is split into several records; a body that is
+//! structurally malformed, needs more than [`MAX_SPANS`] records, or is larger
+//! than [`MAX_BODY`] is denied.
 //!
 //! This is the SDK-level counterpart of the raw `wg-common` guest in
 //! `plugins/rust/examples/http_body_guard`.
@@ -22,6 +25,7 @@
 #![no_std]
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use wg_sdk::wg_common::v4::{MAX_SPANS, MAX_SPAN_LEN};
 use wg_sdk::{caps, json::strings, matcher::Matcher, plugin, Ctx, Payload, Phase, Verdict};
 
 /// Largest complete body this guest accepts.
@@ -39,7 +43,7 @@ const SECRET_KEYS: Matcher<'static> = Matcher::new(&[
 ]);
 
 plugin!(
-    caps::HTTP_HEADERS | caps::BODY_REPLACE | caps::OVERLAP,
+    caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP,
     handle,
     80 * 1024,
     40 * 1024
@@ -62,9 +66,9 @@ fn body(ctx: &mut Ctx<'_>) -> Verdict {
     if ctx.body().len() > MAX_BODY {
         return Verdict::DENY;
     }
-    // A single complete event with no overlap is the buffered contract: mask
-    // in place through OUT section 11. Any other shape is a framed stream
-    // where masking is not available, so a secret key is a deny.
+    // A single complete event with no overlap is the buffered contract: name
+    // fresh spans. Any other shape is a framed stream where masking spans could
+    // cover bytes that were already forwarded, so a secret key is a deny.
     if ctx.flags().first() && ctx.flags().last() && ctx.overlap().is_empty() {
         return redact(ctx);
     }
@@ -76,11 +80,61 @@ fn body(ctx: &mut Ctx<'_>) -> Verdict {
 }
 
 fn redact(ctx: &mut Ctx<'_>) -> Verdict {
-    let mut out = ctx.out();
-    match out.rewrite_body(mask) {
+    let body = ctx.body();
+    let mut ranges = [(0usize, 0usize); MAX_SPANS];
+    let Some(count) = secret_ranges(body, &mut ranges) else {
+        return Verdict::DENY;
+    };
+    if count == 0 {
+        return Verdict::ALLOW;
+    }
+    match ctx.out().spans(&ranges[..count]) {
         Ok(()) => Verdict::ALLOW,
         Err(_) => Verdict::DENY,
     }
+}
+
+/// Collects the fresh-body ranges of secret string values into `ranges`.
+///
+/// The scanner reports each string's container depth. A secret key arms the
+/// next value string at the same depth; a deeper string is inside an object or
+/// array and is not the direct value. A value longer than [`MAX_SPAN_LEN`] is
+/// emitted as consecutive records of at most that length. An empty value
+/// produces no record.
+///
+/// Returns the record count, or `None` when the scan fails or the body needs
+/// more records than `ranges` holds.
+fn secret_ranges(body: &[u8], ranges: &mut [(usize, usize)]) -> Option<usize> {
+    let mut count = 0;
+    let mut pending: Option<u16> = None;
+    let mut scan = strings::iter(body);
+    while let Some(item) = scan.next() {
+        if item.is_key {
+            if pending.is_some_and(|depth| item.depth <= depth) {
+                pending = None;
+            }
+            if SECRET_KEYS.is_exact_ci(item.content(body)) {
+                pending = Some(item.depth);
+            }
+            continue;
+        }
+        if pending != Some(item.depth) {
+            continue;
+        }
+        pending = None;
+        let mut start = item.start;
+        while start < item.end {
+            if count == ranges.len() {
+                return None;
+            }
+            let end = start.saturating_add(MAX_SPAN_LEN).min(item.end);
+            ranges[count] = (start, end);
+            count += 1;
+            start = end;
+        }
+    }
+    scan.finish().ok()?;
+    Some(count)
 }
 
 /// Returns `true` when the combined overlap and fresh bytes contain a quoted
@@ -120,32 +174,6 @@ fn quoted_key(payload: Payload<'_>, start: usize, len: usize) -> bool {
     false
 }
 
-/// Copies the body and masks string values that belong to a secret key.
-///
-/// The scanner reports each string's container depth. A secret key arms the
-/// next value string at the same depth; a deeper string is inside an object or
-/// array and is not the direct value.
-fn mask(body: &[u8], out: &mut [u8]) -> Option<usize> {
-    out.get_mut(..body.len())?.copy_from_slice(body);
-    let mut pending: Option<u16> = None;
-    let mut scan = strings::iter(body);
-    while let Some(item) = scan.next() {
-        if item.is_key {
-            if pending.is_some_and(|depth| item.depth <= depth) {
-                pending = None;
-            }
-            if SECRET_KEYS.is_exact_ci(item.content(body)) {
-                pending = Some(item.depth);
-            }
-        } else if pending == Some(item.depth) {
-            out[item.start..item.end].fill(b'*');
-            pending = None;
-        }
-    }
-    scan.finish().ok()?;
-    Some(body.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,8 +190,20 @@ mod tests {
     ) -> testing::Outcome<'a> {
         let test = Test::new(Phase::RequestBody, body, out, scratch)
             .with_flags(first_last())
-            .with_caps(caps::HTTP_HEADERS | caps::BODY_REPLACE | caps::OVERLAP);
+            .with_caps(caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP);
         testing::run(test, handle)
+    }
+
+    /// Copies `body` and masks the spans the guest named, independently of the
+    /// guest's own scanning code.
+    fn masked<'b>(body: &[u8], outcome: &testing::Outcome<'_>, out: &'b mut [u8]) -> &'b [u8] {
+        out[..body.len()].copy_from_slice(body);
+        for span in testing::spans(outcome.spans) {
+            let start = span.off as usize;
+            let end = start + span.len as usize;
+            out[start..end].fill(b'*');
+        }
+        &out[..body.len()]
     }
 
     #[test]
@@ -173,9 +213,10 @@ mod tests {
         let mut scratch = [0u8; 128];
         let outcome = run_body(body, &mut out, &mut scratch);
         assert_eq!(outcome.verdict, Verdict::ALLOW);
+        let mut masked_buf = [0u8; 128];
         assert_eq!(
-            outcome.body_replace,
-            Some(&br#"{"user":"alice","password":"*******"}"#[..])
+            masked(body, &outcome, &mut masked_buf),
+            &br#"{"user":"alice","password":"*******"}"#[..]
         );
     }
 
@@ -186,9 +227,10 @@ mod tests {
         let mut scratch = [0u8; 128];
         let outcome = run_body(body, &mut out, &mut scratch);
         assert_eq!(outcome.verdict, Verdict::ALLOW);
+        let mut masked_buf = [0u8; 128];
         assert_eq!(
-            outcome.body_replace,
-            Some(&br#"{"auth":{"Token":"******"},"list":[{"secret":"******"}],"ok":true}"#[..])
+            masked(body, &outcome, &mut masked_buf),
+            &br#"{"auth":{"Token":"******"},"list":[{"secret":"******"}],"ok":true}"#[..]
         );
     }
 
@@ -199,16 +241,17 @@ mod tests {
         let mut scratch = [0u8; 128];
         let outcome = run_body(body, &mut out, &mut scratch);
         assert_eq!(outcome.verdict, Verdict::ALLOW);
+        let mut masked_buf = [0u8; 128];
         assert_eq!(
-            outcome.body_replace,
-            Some(&br#"{"mypassword":"keep","password":"****"}"#[..])
+            masked(body, &outcome, &mut masked_buf),
+            &br#"{"mypassword":"keep","password":"****"}"#[..]
         );
     }
 
     #[test]
     fn masks_every_occurrence_at_every_offset() {
         // The declared name moves through the body as the padding grows. The
-        // whole body is one event, so the mask must not depend on alignment.
+        // whole body is one event, so the spans must not depend on alignment.
         for pad in 0..64usize {
             let mut body = [0u8; 160];
             let mut len = 0;
@@ -229,7 +272,8 @@ mod tests {
             let mut scratch = [0u8; 160];
             let outcome = run_body(&body[..len], &mut out, &mut scratch);
             assert_eq!(outcome.verdict, Verdict::ALLOW);
-            let replaced = outcome.body_replace.unwrap();
+            let mut masked_buf = [0u8; 160];
+            let replaced = masked(&body[..len], &outcome, &mut masked_buf);
             assert_eq!(replaced.len(), len);
             assert!(wg_sdk::wg_common::contains(
                 replaced,
@@ -239,13 +283,25 @@ mod tests {
     }
 
     #[test]
-    fn leaves_non_string_and_unknown_values_alone() {
-        let body = br#"{"password":123,"token":null,"other":"keep","flag":false}"#;
+    fn leaves_non_string_and_empty_values_alone() {
+        let body = br#"{"password":123,"token":null,"empty":"","other":"keep","flag":false}"#;
         let mut out = [0u8; 128];
         let mut scratch = [0u8; 128];
         let outcome = run_body(body, &mut out, &mut scratch);
         assert_eq!(outcome.verdict, Verdict::ALLOW);
-        assert_eq!(outcome.body_replace, Some(&body[..]));
+        assert_eq!(testing::spans(outcome.spans).count(), 0);
+        assert_eq!(outcome.written, 0);
+    }
+
+    #[test]
+    fn empty_span_set_allows_without_an_effect() {
+        let body = br#"{"user":"alice","note":"keep"}"#;
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let outcome = run_body(body, &mut out, &mut scratch);
+        assert_eq!(outcome.verdict, Verdict::ALLOW);
+        assert_eq!(outcome.spans, None);
+        assert_eq!(outcome.written, 0);
     }
 
     #[test]
@@ -264,17 +320,78 @@ break"}"#,
             let mut scratch = [0u8; 128];
             let outcome = run_body(body, &mut out, &mut scratch);
             assert_eq!(outcome.verdict, Verdict::DENY, "accepted {:?}", body);
-            assert_eq!(outcome.body_replace, None);
+            assert_eq!(outcome.written, 0);
         }
     }
 
     #[test]
-    fn rejects_bodies_above_the_scratch_buffer() {
-        let body = br#"{"password":"value"}"#;
+    fn accepts_a_body_at_the_limit_and_rejects_above_it() {
+        let mut body = [b'x'; MAX_BODY + 1];
+        body[..8].copy_from_slice(br#"{"pad":""#);
+        body[MAX_BODY - 15..MAX_BODY].copy_from_slice(br#"","secret":"v"}"#);
+
         let mut out = [0u8; 128];
-        let mut scratch = [0u8; 8];
-        let outcome = run_body(body, &mut out, &mut scratch);
+        let mut scratch = [0u8; 128];
+        let over = run_body(&body, &mut out, &mut scratch);
+        assert_eq!(over.verdict, Verdict::DENY);
+
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let at_limit = run_body(&body[..MAX_BODY], &mut out, &mut scratch);
+        assert_eq!(at_limit.verdict, Verdict::ALLOW);
+        assert_eq!(testing::spans(at_limit.spans).count(), 1);
+    }
+
+    #[test]
+    fn splits_a_long_value_into_bounded_records() {
+        let mut body = [b'a'; 1213];
+        body[..11].copy_from_slice(br#"{"secret":""#);
+        body[1211] = b'"';
+        body[1212] = b'}';
+
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let outcome = run_body(&body, &mut out, &mut scratch);
+        assert_eq!(outcome.verdict, Verdict::ALLOW);
+        let mut spans = testing::spans(outcome.spans);
+        let first = spans.next().unwrap();
+        let second = spans.next().unwrap();
+        assert!(spans.next().is_none());
+        assert_eq!((first.off, first.len), (11, 1024));
+        assert_eq!((second.off, second.len), (11 + 1024, 1200 - 1024));
+
+        let mut masked_buf = [0u8; 1213];
+        let replaced = masked(&body, &outcome, &mut masked_buf);
+        assert_eq!(replaced[11..1211], [b'*'; 1200][..]);
+        assert_eq!(replaced[0], b'{');
+        assert_eq!(replaced[1211], b'"');
+        assert_eq!(replaced[1212], b'}');
+    }
+
+    #[test]
+    fn rejects_more_than_the_span_limit() {
+        // 129 one-byte secret values: one record each, one over the limit.
+        let mut body = [0u8; 2048];
+        let mut len = 0;
+        body[len] = b'{';
+        len += 1;
+        let entry = br#""secret":"x""#;
+        for i in 0..129 {
+            if i != 0 {
+                body[len] = b',';
+                len += 1;
+            }
+            body[len..len + entry.len()].copy_from_slice(entry);
+            len += entry.len();
+        }
+        body[len] = b'}';
+        len += 1;
+
+        let mut out = [0u8; 128];
+        let mut scratch = [0u8; 128];
+        let outcome = run_body(&body[..len], &mut out, &mut scratch);
         assert_eq!(outcome.verdict, Verdict::DENY);
+        assert_eq!(outcome.written, 0);
     }
 
     #[test]
@@ -284,19 +401,21 @@ break"}"#,
         let mut scratch = [0u8; 96];
         let first = run_body(body, &mut out, &mut scratch);
         assert_eq!(first.verdict, Verdict::ALLOW);
-        let len = first.body_replace.unwrap().len();
-        let mut expected = [0u8; 96];
-        expected[..len].copy_from_slice(first.body_replace.unwrap());
+        let mut masked_buf = [0u8; 96];
+        let expected = masked(body, &first, &mut masked_buf);
+        let mut expected_copy = [0u8; 96];
+        expected_copy[..expected.len()].copy_from_slice(expected);
+        let len = expected.len();
 
         let mut out = [0u8; 96];
         let mut scratch = [0u8; 96];
-        let second = run_body(&expected[..len], &mut out, &mut scratch);
+        let second = run_body(&expected_copy[..len], &mut out, &mut scratch);
         assert_eq!(second.verdict, Verdict::ALLOW);
-        assert_eq!(second.body_replace, Some(&expected[..len]));
-        assert!(!wg_sdk::wg_common::contains(
-            second.body_replace.unwrap(),
-            b"a"
-        ));
+        let mut second_buf = [0u8; 96];
+        assert_eq!(
+            masked(&expected_copy[..len], &second, &mut second_buf),
+            &expected_copy[..len]
+        );
     }
 
     #[test]
@@ -331,7 +450,7 @@ break"}"#,
         let test = Test::new(Phase::RequestBody, body, out, scratch)
             .with_flags(flags)
             .with_overlap(overlap)
-            .with_caps(caps::HTTP_HEADERS | caps::BODY_REPLACE | caps::OVERLAP);
+            .with_caps(caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP);
         testing::run(test, handle)
     }
 
@@ -396,6 +515,7 @@ break"}"#,
             &mut scratch,
         );
         assert_eq!(without.verdict, Verdict::ALLOW, "detected without overlap");
+        assert_eq!(testing::spans(without.spans).count(), 0);
 
         let mut out = [0u8; 128];
         let mut scratch = [0u8; 128];
@@ -457,12 +577,12 @@ break"}"#,
     }
 
     #[test]
-    fn a_whole_event_without_overlap_still_masks() {
+    fn a_whole_event_without_overlap_still_redacts() {
         let body = br#"{"password":"hunter2"}"#;
         let mut out = [0u8; 128];
         let mut scratch = [0u8; 128];
         let outcome = framed(body, &[], first_last(), &mut out, &mut scratch);
         assert_eq!(outcome.verdict, Verdict::ALLOW);
-        assert!(outcome.body_replace.is_some());
+        assert_eq!(testing::spans(outcome.spans).count(), 1);
     }
 }

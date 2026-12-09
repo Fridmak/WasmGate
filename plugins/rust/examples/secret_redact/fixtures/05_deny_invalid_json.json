@@ -1,7 +1,7 @@
 {
   "name": "deny-invalid-json",
   "phase": "request_body",
-  "body_replace": true,
+  "spans": true,
   "block": "eyJwYXNzd29yZCI6",
   "expect": {
     "verdict": "deny"

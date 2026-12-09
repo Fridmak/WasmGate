@@ -1,10 +1,10 @@
 {
   "name": "non-string-values",
   "phase": "request_body",
-  "body_replace": true,
+  "spans": true,
   "block": "eyJwYXNzd29yZCI6IiIsInRva2VuIjo0Miwic2VjcmV0IjoieCJ9",
   "expect": {
     "verdict": "allow",
-    "body_replace": "eyJwYXNzd29yZCI6IiIsInRva2VuIjo0Miwic2VjcmV0IjoiKiJ9"
+    "spans": [{"start": 36, "end": 37}]
   }
 }

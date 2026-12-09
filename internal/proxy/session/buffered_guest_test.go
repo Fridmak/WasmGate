@@ -13,16 +13,19 @@ import (
 )
 
 // TestBufferedSecretRedact drives the reference buffered guest through two
-// keep-alive exchanges. The backend never sees the request secret, the client
-// never sees the response secret, and Content-Length matches each rewritten
-// body.
+// keep-alive exchanges. The guest returns span records, so the kernel masks the
+// declared fields in place: the backend never sees the request secret, the
+// client never sees the response secret, and Content-Length matches each
+// unchanged-length body.
 func TestBufferedSecretRedact(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "plugins", "rust", "examples", "secret_redact", "secret_redact.wasm")
 	inCap, outCap := abi4.BufferedWindow(32 * 1024)
 	eng, err := abi4.LoadFile(context.Background(), path, abi4.Options{
-		Plan:   abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody | abi4.InspectBodyReplace,
-		InCap:  inCap,
-		OutCap: outCap,
+		Plan:         abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody,
+		RequiredCaps: abi4.CapSpans,
+		AllowSpans:   true,
+		InCap:        inCap,
+		OutCap:       outCap,
 	})
 	if err != nil {
 		t.Fatalf("load secret_redact: %v", err)
@@ -44,7 +47,9 @@ func TestBufferedSecretRedact(t *testing.T) {
 	resp2 := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
 		strconv.Itoa(len(bodyResp2)) + "\r\n\r\n" + bodyResp2
 
-	h := newHarness(t, eng, bufferedOptions(BodyBoth, 32*1024), []byte(headOnly([]byte(req1))), []byte(req1), nil)
+	o := bufferedOptions(BodyBoth, 32*1024)
+	o.Mutation = MutationRedact
+	h := newHarness(t, eng, o, []byte(headOnly([]byte(req1))), []byte(req1), nil)
 	type backendResult struct {
 		reqs [2]string
 		err  error
