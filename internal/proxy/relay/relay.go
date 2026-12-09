@@ -39,6 +39,8 @@ var bufferPool = sync.Pool{
 // bounded buffer pool without depending on relay internals.
 func GetBuffer() *[]byte { return bufferPool.Get().(*[]byte) }
 
+// PutBuffer returns a buffer obtained from GetBuffer to the pool. The caller
+// must not use the buffer after the call.
 func PutBuffer(buf *[]byte) { bufferPool.Put(buf) }
 
 // join pumps bytes in both directions until both are done, or until ctx is
