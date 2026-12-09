@@ -149,6 +149,13 @@ type Fixture struct {
 	// AllowSpans to the engine policy. It is valid only for request_body and
 	// response_body phases, and it is mutually exclusive with BodyReplace.
 	Spans bool `json:"spans,omitempty"`
+	// HeaderOps enables OUT section 10, so a guest declaring CapHeaderOps may
+	// return mask and drop operations for the header index of a head. It adds
+	// CapHeaderOps to the required caps and AllowHeaderOps to the engine
+	// policy. It is valid only for request_headers and response_headers, and
+	// it is mutually exclusive with BodyReplace and Spans. Overlap is
+	// body-only, so a header-ops run never carries it.
+	HeaderOps bool `json:"header_ops,omitempty"`
 	// Expect, when set, turns the run into a test: a difference is reported as
 	// an error that names every mismatched field.
 	Expect *Expect `json:"expect,omitempty"`
@@ -190,6 +197,8 @@ type Expect struct {
 	State       *[]byte        `json:"state,omitempty"`
 	// Spans, when set, must match Result.Spans in exact order.
 	Spans *[]Span `json:"spans,omitempty"`
+	// HeaderOps, when set, must match Result.HeaderOps in exact order.
+	HeaderOps *[]HeaderOp `json:"header_ops,omitempty"`
 }
 
 // ExpectVerdict is an expected verdict. JSON accepts "allow", "deny", a
@@ -240,19 +249,20 @@ type Span struct {
 	End   int `json:"end"`
 }
 
-// HeaderOp describes a header index operation. It is reserved: the current ABI
-// defines no header-op capability, so Result.HeaderOps is always empty.
+// HeaderOp describes one header index operation from OUT section 10. Op is
+// "mask" to overwrite the bytes of one header value or "drop" to remove one
+// complete header line. Index addresses the entry of the header index built
+// from the head that the operation applies to.
 type HeaderOp struct {
 	Op    string `json:"op"`
-	Name  string `json:"name"`
-	Value string `json:"value,omitempty"`
+	Index int    `json:"index"`
 }
 
 // Result is one validated guest call. Mutation, BodyReplace and State are nil
 // when the guest omitted them and point to an empty slice when it emitted an
-// explicitly empty section. Spans is nil when the guest omitted section 9 or
-// returned no records. Elapsed is the guest execution time and the only
-// non-deterministic field.
+// explicitly empty section. Spans and HeaderOps are nil when the guest omitted
+// their section or returned no records. Elapsed is the guest execution time and
+// the only non-deterministic field.
 type Result struct {
 	Verdict     abi4.Verdict `json:"verdict"`
 	Mutation    *[]byte      `json:"mutation,omitempty"`
@@ -260,7 +270,10 @@ type Result struct {
 	State       *[]byte      `json:"state,omitempty"`
 	// Spans lists OUT section 9 records as fresh-payload byte ranges in guest
 	// order. It stays empty unless Fixture.Spans enables spans.
-	Spans     []Span        `json:"spans,omitempty"`
+	Spans []Span `json:"spans,omitempty"`
+	// HeaderOps lists OUT section 10 records as mask and drop operations on the
+	// head's header index, in guest order. It stays empty unless
+	// Fixture.HeaderOps enables header ops.
 	HeaderOps []HeaderOp    `json:"header_ops,omitempty"`
 	Elapsed   time.Duration `json:"elapsed"`
 	Discarded bool          `json:"discarded"`
@@ -291,6 +304,19 @@ func RunWithLimits(ctx context.Context, wasmPath string, fixture Fixture, limits
 	if err != nil {
 		return Result{}, err
 	}
+	requiredCaps := abi4.Caps(0)
+	if fixture.HeaderOps {
+		if phase != abi4.PhaseRequestHeaders && phase != abi4.PhaseResponseHeaders {
+			return Result{}, errors.New("plugindev: header_ops requires request_headers or response_headers")
+		}
+		if fixture.BodyReplace {
+			return Result{}, errors.New("plugindev: header_ops and body_replace are mutually exclusive")
+		}
+		if fixture.Spans {
+			return Result{}, errors.New("plugindev: header_ops and spans are mutually exclusive")
+		}
+		requiredCaps |= abi4.CapHeaderOps
+	}
 	if fixture.BodyReplace {
 		if plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) == 0 {
 			return Result{}, errors.New("plugindev: body_replace requires request_body or response_body")
@@ -300,7 +326,6 @@ func RunWithLimits(ctx context.Context, wasmPath string, fixture Fixture, limits
 	if fixture.RoutePools < 0 {
 		return Result{}, errors.New("plugindev: route_pools must not be negative")
 	}
-	requiredCaps := abi4.Caps(0)
 	if fixture.Spans {
 		if plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) == 0 {
 			return Result{}, errors.New("plugindev: spans requires request_body or response_body")
@@ -330,6 +355,7 @@ func RunWithLimits(ctx context.Context, wasmPath string, fixture Fixture, limits
 		HeaderIndexCap: limits.HeaderIndexCap,
 		MaxInstances:   limits.MaxInstances,
 		AllowSpans:     fixture.Spans,
+		AllowHeaderOps: fixture.HeaderOps,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("plugindev: load %s: %w", filepath.Base(wasmPath), err)
@@ -480,7 +506,37 @@ func runEvent(ctx context.Context, eng *abi4.Engine, fx Fixture, phase abi4.Phas
 			res.Spans = spans
 		}
 	}
+	if result.HeaderOpsPresent {
+		parsed, parseErr := redact.ParseHeaderOps(result.HeaderOps)
+		if parseErr != nil {
+			return res, fmt.Errorf("plugindev: header ops: %w", parseErr)
+		}
+		if len(parsed) != 0 {
+			ops := make([]HeaderOp, len(parsed))
+			for i, op := range parsed {
+				name, nameErr := headerOpName(op.Op)
+				if nameErr != nil {
+					return res, fmt.Errorf("plugindev: header ops: %w", nameErr)
+				}
+				ops[i] = HeaderOp{Op: name, Index: int(op.Index)}
+			}
+			res.HeaderOps = ops
+		}
+	}
 	return res, nil
+}
+
+// headerOpName renders one decoded OUT section 10 operation. ParseHeaderOps
+// accepts only OpMask and OpDrop, so any other code is an error rather than a
+// silently rendered value.
+func headerOpName(op redact.Op) (string, error) {
+	switch op {
+	case redact.OpMask:
+		return "mask", nil
+	case redact.OpDrop:
+		return "drop", nil
+	}
+	return "", fmt.Errorf("unknown op %d", op)
 }
 
 // eventBlock returns the bytes the guest sees. For header phases a fixture may
@@ -704,6 +760,11 @@ func (fx Fixture) check(res Result) error {
 			diffs = append(diffs, diff)
 		}
 	}
+	if fx.Expect.HeaderOps != nil {
+		if diff := compareHeaderOps(*fx.Expect.HeaderOps, res.HeaderOps); diff != "" {
+			diffs = append(diffs, diff)
+		}
+	}
 	if len(diffs) == 0 {
 		return nil
 	}
@@ -760,6 +821,37 @@ func describeSpans(spans []Span) string {
 	parts := make([]string, len(spans))
 	for i, sp := range spans {
 		parts[i] = fmt.Sprintf("%d..%d", sp.Start, sp.End)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// compareHeaderOps compares two header operation lists in order. It returns a
+// mismatch description that names both lists, or an empty string when they are
+// equal. A nil list and an empty list describe the same result.
+func compareHeaderOps(want, got []HeaderOp) string {
+	if len(want) == len(got) {
+		equal := true
+		for i := range want {
+			if want[i] != got[i] {
+				equal = false
+				break
+			}
+		}
+		if equal {
+			return ""
+		}
+	}
+	return fmt.Sprintf("header_ops: want %s, got %s", describeHeaderOps(want), describeHeaderOps(got))
+}
+
+// describeHeaderOps renders header operations as "op index" pairs for reports.
+func describeHeaderOps(ops []HeaderOp) string {
+	if len(ops) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(ops))
+	for i, op := range ops {
+		parts[i] = fmt.Sprintf("%s %d", op.Op, op.Index)
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
 }

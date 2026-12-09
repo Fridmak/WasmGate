@@ -118,7 +118,7 @@ func TestRunReferenceGuests(t *testing.T) {
 				t.Fatal("healthy guest instance was discarded")
 			}
 			if res.Spans != nil || res.HeaderOps != nil {
-				t.Fatalf("spans/header ops are not part of the current ABI: %#v %#v", res.Spans, res.HeaderOps)
+				t.Fatalf("unexpected spans/header ops from a guest without the enabling caps: %#v %#v", res.Spans, res.HeaderOps)
 			}
 		})
 	}
@@ -222,5 +222,81 @@ func TestRunRejectsSpansOutsideBodyPhases(t *testing.T) {
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("error = %v, module was loaded before the fixture check", err)
+	}
+}
+
+func TestFixtureDecodesHeaderOps(t *testing.T) {
+	const raw = `{"phase":"request_headers","block":"R0VUIC8gSFRUUC8xLjENCg==","header_ops":true,` +
+		`"expect":{"header_ops":[{"op":"mask","index":2}]}}`
+	var fx plugindev.Fixture
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fx); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	if !fx.HeaderOps {
+		t.Fatal("header_ops flag was not decoded")
+	}
+	if fx.Expect == nil || fx.Expect.HeaderOps == nil || len(*fx.Expect.HeaderOps) != 1 {
+		t.Fatalf("expect.header_ops = %v, want one operation", fx.Expect)
+	}
+	if got := (*fx.Expect.HeaderOps)[0]; got.Op != "mask" || got.Index != 2 {
+		t.Fatalf("header op = %+v, want mask with index 2", got)
+	}
+}
+
+func TestRunRejectsInvalidHeaderOpsBeforeLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fixture plugindev.Fixture
+		wantErr string
+	}{
+		{
+			name:    "body phase",
+			fixture: plugindev.Fixture{Phase: plugindev.PhaseRequestBody, HeaderOps: true},
+			wantErr: "header_ops requires request_headers or response_headers",
+		},
+		{
+			name:    "response body phase",
+			fixture: plugindev.Fixture{Phase: plugindev.PhaseResponseBody, HeaderOps: true},
+			wantErr: "header_ops requires request_headers or response_headers",
+		},
+		{
+			name: "body replace",
+			fixture: plugindev.Fixture{
+				Phase:       plugindev.PhaseRequestHeaders,
+				HeaderOps:   true,
+				BodyReplace: true,
+			},
+			wantErr: "header_ops and body_replace are mutually exclusive",
+		},
+		{
+			name: "spans",
+			fixture: plugindev.Fixture{
+				Phase:     plugindev.PhaseResponseHeaders,
+				HeaderOps: true,
+				Spans:     true,
+			},
+			wantErr: "header_ops and spans are mutually exclusive",
+		},
+		{
+			name: "overlap",
+			fixture: plugindev.Fixture{
+				Phase:     plugindev.PhaseRequestHeaders,
+				HeaderOps: true,
+				Overlap:   []byte("seen"),
+			},
+			wantErr: "overlap requires request_body or response_body",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := plugindev.Run(context.Background(), "missing-headerops.wasm", tc.fixture)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("error = %v, module was loaded before the fixture check", err)
+			}
+		})
 	}
 }
