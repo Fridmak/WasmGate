@@ -146,8 +146,15 @@ See [plugins](plugins.md) for the ABI and sandbox limits.
 | `key_file` | — | PEM private key |
 | `min_version` | `1.2` | `1.2` or `1.3` |
 | `handshake_timeout` | `10s` | Handshake deadline |
+| `alpn` | empty | Protocols advertised in the handshake: `h2`, `http/1.1`, or both in preference order; empty sends no ALPN extension |
 
 Certificates are hot-reloaded with the rest of the document.
+
+`alpn` accepts only `h2` and `http/1.1`; an unknown value or a duplicate is
+rejected at load. `h2` is refused when `plugin.data_mode` is `headers` or `http`,
+because both modes parse HTTP/1. On a listener without HTTP/1 inspection, HTTP/2
+is relayed as opaque bytes: `once` and `stream` see binary frames, not requests.
+Without `alpn`, the ServerHello carries no ALPN extension.
 
 ## Pools
 
