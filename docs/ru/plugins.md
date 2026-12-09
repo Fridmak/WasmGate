@@ -1,7 +1,7 @@
 # Плагины (ABI v4)
 
 WasmGate исполняет L4- и L7-плагины через `wazero`. Все десять собранных
-[примеров](../../plugins/examples/README.md) используют ABI v4. Загрузчик
+[примеров](../../plugins/rust/examples/README.md) используют ABI v4. Загрузчик
 отклоняет модули v3; старого рантайма и fallback нет. Экспорты, биты
 возможностей и формат сообщений описаны в [контракте ABI v4](plugin-abi-v4.md).
 
@@ -52,7 +52,7 @@ WasmGate исполняет L4- и L7-плагины через `wazero`. Все
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: headers
   timeout: 1s
   hook_budget_per_conn: 250ms    # обязательно, > 0
@@ -82,7 +82,7 @@ plugin:
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: headers
   timeout: 1s
   inspect_timeout: 3s
@@ -105,7 +105,7 @@ head ответа. В режиме `headers` политика относится
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_guard/http_guard.wasm"
+  path: "../plugins/rust/examples/http_guard/http_guard.wasm"
   data_mode: http
   head_policy: each          # first (по умолчанию) | each
   state_scope: connection    # message (по умолчанию) | connection
@@ -163,7 +163,7 @@ hex-цифр и декодированное тело больше `max_body_byt
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: http
   head_policy: each
   chunked: decode           # reject (по умолчанию) | decode
@@ -180,7 +180,7 @@ plugin:
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: http
   head_policy: each
   sse: events               # body (по умолчанию) | events
@@ -206,7 +206,7 @@ SSE-поток завершается событием `Last` нулевой д�
 
 ```yaml
 plugin:
-  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  path: "../plugins/rust/examples/secret_redact/secret_redact.wasm"
   data_mode: http
   head_policy: each
   body_policy: both
@@ -233,7 +233,7 @@ plugin:
   `overlap_bytes > 0`. `chunked: decode` и `sse: events` сохраняют свой
   фрейминг; overlap применяется к событиям тела фаз 2 и 4, но не к SSE-событиям
   фазы 6.
-- `plugins/examples/secret_redact/` покрывает и этот режим: если событие тела
+- `plugins/rust/examples/secret_redact/` покрывает и этот режим: если событие тела
   не является единственным буферным `First | Last`, гость сканирует общий
   payload на объявленный ключ и запрещает полное или разрезанное совпадение.
   В его фикстурах есть ключ, разрезанный между двумя блоками.
@@ -249,7 +249,7 @@ plugin:
 
 ```yaml
 plugin:
-  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  path: "../plugins/rust/examples/secret_redact/secret_redact.wasm"
   data_mode: http
   head_policy: each
   body_policy: both
@@ -284,7 +284,7 @@ plugin:
   прихода тела, а буферный ответ не стримится. SSE и долгие выгрузки остаются
   на `framed`. `body_mode` применяется к обоим инспектируемым направлениям;
   направление выбирает `body_policy`.
-- `plugins/examples/secret_redact/` — эталонный гость: маскирует объявленные
+- `plugins/rust/examples/secret_redact/` — эталонный гость: маскирует объявленные
   строковые поля JSON (`password`, `token`, `secret`, `api_key`,
   `authorization`, `access_token`, `refresh_token`) во всём теле, сохраняет
   длину тела и отклоняет структурно некорректное тело. При включённом
@@ -302,9 +302,9 @@ OUT-конверт. Команда работает только локальн�
 запускает listener.
 
 ```bash
-wasmgate plugin run  --wasm plugins/examples/http_guard/http_guard.wasm \
+wasmgate plugin run  --wasm plugins/rust/examples/http_guard/http_guard.wasm \
                      --fixture fixture.json
-wasmgate plugin test --wasm plugins/examples/ipguard/ipguard.wasm \
+wasmgate plugin test --wasm plugins/rust/examples/ipguard/ipguard.wasm \
                      --fixtures fixtures/
 wasmgate plugin new  my_guard --dir plugins
 ```
@@ -339,7 +339,7 @@ OUT-секцию 11 от гостя с `CapBodyReplace`. Поле `"overlap"` (b
 Держите отдельный каталог фикстур на каждого гостя. Инструмент берёт один
 модуль и прогоняет все файлы каталога через него, поэтому разные гости в одном
 каталоге дают ошибки загрузки, похожие на провал фикстур. В репозитории
-фикстуры гостя лежат рядом с ним (`plugins/examples/<guest>/fixtures`), а
+фикстуры гостя лежат рядом с ним (`plugins/rust/examples/<guest>/fixtures`), а
 регрессионные фикстуры раннера — в `internal/plugindev/testdata/<guest>`.
 `plugin new` копирует встроенный шаблон и отказывается перезаписывать
 существующий каталог. Rust и target `wasm32-unknown-unknown` нужны только для
@@ -349,7 +349,7 @@ OUT-секцию 11 от гостя с `CapBodyReplace`. Поле `"overlap"` (b
 
 ## Плагин на SDK
 
-`plugins/sdk/` — крейт `wg-sdk 4.x`. Он оборачивает низкоуровневые биндинги
+`plugins/rust/sdk/` — крейт `wg-sdk 4.x`. Он оборачивает низкоуровневые биндинги
 `wg-common` в то, что нужно политике, и не добавляет модулю ни одного импорта.
 Версия крейта совпадает с major-версией ABI; переговоров о версии во время
 работы нет.
@@ -423,16 +423,16 @@ fn allows_a_head() {
 }
 ```
 
-`plugins/template/` — стартовая точка, которую копирует `wasmgate plugin new`;
+`plugins/rust/template/` — стартовая точка, которую копирует `wasmgate plugin new`;
 она собирается и тестируется в этом репозитории.
-`plugins/examples/secret_redact/` — эталонный гость уровня SDK;
-`plugins/examples/http_body_guard/` сохраняет реализацию на голом
+`plugins/rust/examples/secret_redact/` — эталонный гость уровня SDK;
+`plugins/rust/examples/http_body_guard/` сохраняет реализацию на голом
 `wg-common` как низкоуровневый пример.
 
 Сборка и проверка SDK и гостей:
 
 ```bash
-cd plugins/sdk
+cd plugins/rust/sdk
 cargo test --locked
 
 cd ../examples
@@ -479,7 +479,7 @@ L7-хуки на `on_event` и используйте OUT для состоян�
 хуков и параметров конфигурации — в [руководстве по миграции](migration-to-v4.md).
 
 ```bash
-cd plugins/sdk
+cd plugins/rust/sdk
 cargo test --locked
 
 cd ../examples

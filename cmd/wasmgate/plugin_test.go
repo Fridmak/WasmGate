@@ -29,7 +29,7 @@ func copyFile(t *testing.T, src, dst string) {
 
 func TestPluginRunHumanReport(t *testing.T) {
 	code, stdout, stderr := runPlugin(t, "run",
-		"--wasm", filepath.Join("..", "..", "plugins", "examples", "http_guard", "http_guard.wasm"),
+		"--wasm", filepath.Join("..", "..", "plugins", "rust", "examples", "http_guard", "http_guard.wasm"),
 		"--fixture", filepath.Join("..", "..", "internal", "plugindev", "testdata", "http_guard", "allow.json"),
 	)
 	if code != 0 {
@@ -44,7 +44,7 @@ func TestPluginRunHumanReport(t *testing.T) {
 
 func TestPluginRunJSONReport(t *testing.T) {
 	code, stdout, stderr := runPlugin(t, "run",
-		"--wasm", filepath.Join("..", "..", "plugins", "examples", "http_guard", "http_guard.wasm"),
+		"--wasm", filepath.Join("..", "..", "plugins", "rust", "examples", "http_guard", "http_guard.wasm"),
 		"--fixture", filepath.Join("..", "..", "internal", "plugindev", "testdata", "http_guard", "allow.json"),
 		"--json",
 	)
@@ -78,7 +78,7 @@ func TestPluginTestSummaryAndExitCode(t *testing.T) {
 	}
 
 	code, stdout, stderr := runPlugin(t, "test",
-		"--wasm", filepath.Join("..", "..", "plugins", "examples", "ipguard", "ipguard.wasm"),
+		"--wasm", filepath.Join("..", "..", "plugins", "rust", "examples", "ipguard", "ipguard.wasm"),
 		"--fixtures", fixtures,
 	)
 	if code != 1 {
@@ -91,7 +91,7 @@ func TestPluginTestSummaryAndExitCode(t *testing.T) {
 	}
 
 	code, stdout, stderr = runPlugin(t, "test",
-		"--wasm", filepath.Join("..", "..", "plugins", "examples", "ipguard", "ipguard.wasm"),
+		"--wasm", filepath.Join("..", "..", "plugins", "rust", "examples", "ipguard", "ipguard.wasm"),
 		"--fixtures", fixtures,
 		"--json",
 	)
@@ -124,7 +124,7 @@ func TestPluginTestAllPassReturnsZero(t *testing.T) {
 	copyFile(t, pass, filepath.Join(fixtures, "pass.json"))
 
 	code, stdout, stderr := runPlugin(t, "test",
-		"--wasm", filepath.Join("..", "..", "plugins", "examples", "ipguard", "ipguard.wasm"),
+		"--wasm", filepath.Join("..", "..", "plugins", "rust", "examples", "ipguard", "ipguard.wasm"),
 		"--fixtures", fixtures,
 	)
 	if code != 0 {

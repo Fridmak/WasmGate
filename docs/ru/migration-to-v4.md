@@ -95,7 +95,7 @@ keep-alive сообщения не пересылаются.
 
 ## Минимальный Rust-гость
 
-Референсный SDK — `plugins/examples/common`. Event-гость экспортирует
+Референсный SDK — `plugins/rust/examples/common`. Event-гость экспортирует
 поверхность v4 через `wg_v4_plugin!`:
 
 ```rust
@@ -116,17 +116,17 @@ fn inspect(call: v4::Call, event: v4::Event<'_>, _out: &mut v4::Output<'_>) -> i
 
 Lifecycle-only гость использует `wg_v4_metadata!(v4::CAP_LIFECYCLE)` и напрямую
 экспортирует `on_accept`/`on_close` или `on_close_ex`, как в
-[`ipguard`](../../plugins/examples/ipguard/src/lib.rs). Макрос добавляет
+[`ipguard`](../../plugins/rust/examples/ipguard/src/lib.rs). Макрос добавляет
 `CapBlob`; lifecycle-метаданные — нет.
 
 ## Сборка и проверка
 
-Запускайте Cargo из `plugins/examples`: Cargo читает `.cargo/config.toml`
+Запускайте Cargo из `plugins/rust/examples`: Cargo читает `.cargo/config.toml`
 только из рабочего каталога, а этот файл задаёт 16-КиБ wasm-стек, с которым
 собраны закоммиченные гости.
 
 ```bash
-cd plugins/examples
+cd plugins/rust/examples
 cargo test --locked -p wg-common
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 ```

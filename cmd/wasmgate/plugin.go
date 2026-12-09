@@ -16,7 +16,7 @@ import (
 	"strings"
 
 	"wasmgate/internal/plugindev"
-	plugintemplate "wasmgate/plugins/template"
+	plugintemplate "wasmgate/plugins/rust/template"
 )
 
 // runPluginCommand implements "wasmgate plugin ..." without touching the

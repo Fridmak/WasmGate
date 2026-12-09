@@ -1095,7 +1095,7 @@ func TestProxyHTTPBodyGuardRejectsOpaquePlan(t *testing.T) {
 			UpstreamPool: "web",
 			DialTimeout:  time.Second,
 			Plugin: config.PluginConfig{
-				Path:     "../../plugins/examples/http_body_guard/http_body_guard.wasm",
+				Path:     "../../plugins/rust/examples/http_body_guard/http_body_guard.wasm",
 				DataMode: config.DataModeStream,
 			},
 		}},

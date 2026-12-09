@@ -50,7 +50,7 @@ listeners:
     # Optional WASM plugin. All committed examples are ABI v4; legacy v3 modules
     # are rejected. L4 modules use on_accept/on_close; L7 modules use on_event.
     # plugin:
-    #   path: "../plugins/examples/<v4-plugin>/<v4-plugin>.wasm"
+    #   path: "../plugins/rust/examples/<v4-plugin>/<v4-plugin>.wasm"
     #   max_memory_pages: 17   # default; 17 x 64 KiB = 1.06 MiB ceiling per instance
     #   timeout: 1s            # per-hook timeout; 0 selects the safe 1s default
     #   hook_budget_per_conn: 250ms   # required > 0: total guest time per connection

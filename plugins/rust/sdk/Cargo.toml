@@ -6,7 +6,7 @@ publish = false
 description = "No-std author SDK for WasmGate ABI v4 plugins"
 
 # The SDK is its own workspace: the reference guests live in
-# plugins/examples/Cargo.toml, and a path dependency on this crate keeps both
+# plugins/rust/examples/Cargo.toml, and a path dependency on this crate keeps both
 # builds independent. The version tracks the ABI major (4.x).
 [workspace]
 

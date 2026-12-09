@@ -7,7 +7,7 @@
 //!
 //! ```yaml
 //! plugin:
-//!   path: "plugins/examples/sni_guard/sni_guard.wasm"
+//!   path: "plugins/rust/examples/sni_guard/sni_guard.wasm"
 //!   data_mode: "once"
 //!   route_pools: ["api", "static", "internal"]
 //! sni_routes:                # non-empty forces a full ClientHello peek

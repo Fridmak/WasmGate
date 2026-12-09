@@ -2,7 +2,7 @@
 
 Гость получает не более одного вызова одновременно на инстанс. Указатели
 `i32` — это байтовые смещения в линейной памяти Wasm. Для event-гостя
-используйте [`wg_v4_plugin!`](../../plugins/examples/common/src/v4.rs), для
+используйте [`wg_v4_plugin!`](../../plugins/rust/examples/common/src/v4.rs), для
 lifecycle-метаданных — `wg_v4_metadata!`.
 
 ## Экспорты и возможности

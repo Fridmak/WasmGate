@@ -6,7 +6,7 @@
 //!
 //! ```yaml
 //! plugin:
-//!   path: "plugins/examples/protocol_router/protocol_router.wasm"
+//!   path: "plugins/rust/examples/protocol_router/protocol_router.wasm"
 //!   data_mode: "once"
 //!   route_pools: ["tls", "http", "ssh", "postgres", "redis"]
 //! ```

@@ -277,7 +277,7 @@ func loadIPGuard(t *testing.T) *abi4.Engine {
 
 func loadExample(t *testing.T, name string, plan abi4.Plan) *abi4.Engine {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "plugins", "examples", name, name+".wasm")
+	path := filepath.Join("..", "..", "..", "plugins", "rust", "examples", name, name+".wasm")
 	eng, err := abi4.LoadFile(context.Background(), path, abi4.Options{Plan: plan, Timeout: time.Second})
 	if err != nil {
 		t.Fatalf("load %s: %v", name, err)

@@ -16,7 +16,7 @@ import (
 
 func exampleWasm(t *testing.T, name string) string {
 	t.Helper()
-	return filepath.Join("..", "..", "plugins", "examples", name, name+".wasm")
+	return filepath.Join("..", "..", "plugins", "rust", "examples", name, name+".wasm")
 }
 
 func loadFixture(t *testing.T, name string) plugindev.Fixture {

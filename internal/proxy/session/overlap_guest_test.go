@@ -17,7 +17,7 @@ import (
 // real session with a body read capped to six bytes. The secret key is split
 // across the two units; the guest must deny before the value is forwarded.
 func TestOverlapSecretRedactDeniesSplit(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "plugins", "examples", "secret_redact", "secret_redact.wasm")
+	path := filepath.Join("..", "..", "..", "plugins", "rust", "examples", "secret_redact", "secret_redact.wasm")
 	eng, err := abi4.LoadFile(context.Background(), path, abi4.Options{
 		Plan:         abi4.InspectRequestHeaders | abi4.InspectRequestBody,
 		RequiredCaps: abi4.CapOverlap,

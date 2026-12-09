@@ -8,8 +8,9 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# wg-sdk lives beside the reference guests in the WasmGate checkout. When this
-# project is not created under plugins/, point the path at <checkout>/plugins/sdk.
+# wg-sdk lives beside the reference guests in the WasmGate checkout. Inside the
+# repository this path is plugins/rust/sdk; a project generated elsewhere points
+# at <checkout>/plugins/rust/sdk instead.
 wg-sdk = { path = "../sdk" }
 
 [profile.release]

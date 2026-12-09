@@ -23,7 +23,7 @@ const (
 	maxU32     = wire.MaxU32
 
 	// DefaultMaxMemoryPages caps linear memory per instance. Reference guests
-	// built with plugins/examples/.cargo/config.toml request one or two pages,
+	// built with plugins/rust/examples/.cargo/config.toml request one or two pages,
 	// but the cap stays at 17 so modules built with Rust's default 1 MiB stack
 	// also load without a per-listener override.
 	DefaultMaxMemoryPages = 17

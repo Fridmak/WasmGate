@@ -17,7 +17,7 @@ import (
 // never sees the response secret, and Content-Length matches each rewritten
 // body.
 func TestBufferedSecretRedact(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "plugins", "examples", "secret_redact", "secret_redact.wasm")
+	path := filepath.Join("..", "..", "..", "plugins", "rust", "examples", "secret_redact", "secret_redact.wasm")
 	inCap, outCap := abi4.BufferedWindow(32 * 1024)
 	eng, err := abi4.LoadFile(context.Background(), path, abi4.Options{
 		Plan:   abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody | abi4.InspectBodyReplace,

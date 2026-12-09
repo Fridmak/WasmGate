@@ -1,7 +1,7 @@
 # Plugins (ABI v4)
 
 WasmGate runs L4 lifecycle and L7 plugins through `wazero`. All ten prebuilt
-[reference guests](../../plugins/examples/README.md) use ABI v4. The loader
+[reference guests](../../plugins/rust/examples/README.md) use ABI v4. The loader
 rejects legacy modules; there is no v3 runtime or fallback. For exports,
 capability bits, and wire layout, see the [ABI v4 contract](plugin-abi-v4.md).
 
@@ -50,7 +50,7 @@ relay I/O.
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: headers
   timeout: 1s
   hook_budget_per_conn: 250ms    # required, > 0
@@ -79,7 +79,7 @@ plugin:
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: headers
   timeout: 1s
   inspect_timeout: 3s
@@ -101,7 +101,7 @@ close. Headers are not rewritten to advertise a close.
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_guard/http_guard.wasm"
+  path: "../plugins/rust/examples/http_guard/http_guard.wasm"
   data_mode: http
   head_policy: each          # first (default) | each
   state_scope: connection    # message (default) | connection
@@ -160,7 +160,7 @@ decoded body above `max_body_bytes` are framing errors, and so is
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: http
   head_policy: each
   chunked: decode           # reject (default) | decode
@@ -177,7 +177,7 @@ chunks and is reassembled before dispatch.
 
 ```yaml
 plugin:
-  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
   data_mode: http
   head_policy: each
   sse: events               # body (default) | events
@@ -203,7 +203,7 @@ default) or 1..64, requires `body_policy`, and requires a guest declaring
 
 ```yaml
 plugin:
-  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  path: "../plugins/rust/examples/secret_redact/secret_redact.wasm"
   data_mode: http
   head_policy: each
   body_policy: both
@@ -230,7 +230,7 @@ plugin:
   `overlap_bytes > 0`. `chunked: decode` and `sse: events` keep their framing;
   overlap applies to phase 2 and phase 4 body events, not to phase 6 SSE
   events.
-- `plugins/examples/secret_redact/` also covers this mode: when a body event is
+- `plugins/rust/examples/secret_redact/` also covers this mode: when a body event is
   not the single `First | Last` buffered event, it scans the combined payload
   for a declared key and denies a split or complete match. Its fixtures include
   a key cut across two units.
@@ -246,7 +246,7 @@ longer than the original.
 
 ```yaml
 plugin:
-  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  path: "../plugins/rust/examples/secret_redact/secret_redact.wasm"
   data_mode: http
   head_policy: each
   body_policy: both
@@ -281,7 +281,7 @@ plugin:
   after its body arrives, and a buffered response is not streamed. SSE and
   long downloads stay on `framed`. `body_mode` applies to both inspected
   directions; use `body_policy` to select a direction.
-- `plugins/examples/secret_redact/` is the conformance guest: it masks declared
+- `plugins/rust/examples/secret_redact/` is the conformance guest: it masks declared
   JSON string fields (`password`, `token`, `secret`, `api_key`,
   `authorization`, `access_token`, `refresh_token`) in a whole body, preserves
   the body length, and denies a structurally malformed body. With
@@ -298,9 +298,9 @@ normal OUT envelope. The command is local only; it opens no sockets and does
 not start a listener.
 
 ```bash
-wasmgate plugin run  --wasm plugins/examples/http_guard/http_guard.wasm \
+wasmgate plugin run  --wasm plugins/rust/examples/http_guard/http_guard.wasm \
                      --fixture fixture.json
-wasmgate plugin test --wasm plugins/examples/ipguard/ipguard.wasm \
+wasmgate plugin test --wasm plugins/rust/examples/ipguard/ipguard.wasm \
                      --fixtures fixtures/
 wasmgate plugin new  my_guard --dir plugins
 ```
@@ -334,7 +334,7 @@ fixture fails.
 Keep one fixture directory per guest. The runner takes a single module and runs
 every file in the directory against it, so mixing guests in one directory
 produces load errors that read like fixture failures. The repository keeps
-guest fixtures beside the guest (`plugins/examples/<guest>/fixtures`) and the
+guest fixtures beside the guest (`plugins/rust/examples/<guest>/fixtures`) and the
 runner regression fixtures in `internal/plugindev/testdata/<guest>`.
 
 `plugin run --json` and `plugin test --json` print machine-readable results.
@@ -346,7 +346,7 @@ built and tested in this repository; its README lists the build and
 
 ## Write a plugin on the SDK
 
-`plugins/sdk/` is the `wg-sdk 4.x` crate. It wraps the raw `wg-common` ABI
+`plugins/rust/sdk/` is the `wg-sdk 4.x` crate. It wraps the raw `wg-common` ABI
 bindings in the pieces a policy needs, without adding an import to the module.
 The crate version tracks the ABI major version; there is no runtime
 negotiation.
@@ -421,15 +421,15 @@ fn allows_a_head() {
 }
 ```
 
-`plugins/template/` is the starting point copied by `wasmgate plugin new`; it
-is built and tested in this repository. `plugins/examples/secret_redact/` is
-the SDK-level conformance guest; `plugins/examples/http_body_guard/` keeps the
+`plugins/rust/template/` is the starting point copied by `wasmgate plugin new`; it
+is built and tested in this repository. `plugins/rust/examples/secret_redact/` is
+the SDK-level conformance guest; `plugins/rust/examples/http_body_guard/` keeps the
 raw `wg-common` implementation as the low-level reference.
 
 Build and test the SDK and the guests:
 
 ```bash
-cd plugins/sdk
+cd plugins/rust/sdk
 cargo test --locked
 
 cd ../examples
@@ -478,7 +478,7 @@ to its v4 replacement.
 Build and check the SDK and the reference guests:
 
 ```bash
-cd plugins/sdk
+cd plugins/rust/sdk
 cargo test --locked
 
 cd ../examples

@@ -36,7 +36,7 @@ internal/controlplane/options/ общие options
 internal/controlplane/identity/ enrollment и файлы сертификатов
 internal/controlplane/release/ применение подписанных релизов
 internal/controlplane/session/ gRPC-сессия и dispatch
-plugins/examples/      Rust workspace с эталонными плагинами
+plugins/rust/examples/      Rust workspace с эталонными плагинами
 control-plane/         C# solution и xunit-тесты
 configs/               пример и showcase-конфигурация
 deployments/           сценарии развёртывания, Dockerfile'ы, systemd, dev-сертификаты

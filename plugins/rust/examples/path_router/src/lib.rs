@@ -6,7 +6,7 @@
 //!
 //! ```yaml
 //! plugin:
-//!   path: "plugins/examples/path_router/path_router.wasm"
+//!   path: "plugins/rust/examples/path_router/path_router.wasm"
 //!   data_mode: "headers"
 //!   timeout: 200ms
 //!   route_pools: ["api", "static", "ws"]

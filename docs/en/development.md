@@ -36,7 +36,7 @@ internal/controlplane/options/ shared options
 internal/controlplane/identity/ enrollment and certificate files
 internal/controlplane/release/ signed release application
 internal/controlplane/session/ gRPC session and dispatch
-plugins/examples/      Rust workspace with reference plugins
+plugins/rust/examples/      Rust workspace with reference plugins
 control-plane/         C# solution and xunit tests
 configs/               example and showcase configuration
 deployments/           deployment scenarios, Dockerfiles, systemd, dev certificates

@@ -1,7 +1,7 @@
 # WasmGate ABI v4 wire contract
 
 The guest has one call at a time per instance. `i32` pointers are byte offsets
-in Wasm linear memory. Use [`wg_v4_plugin!`](../../plugins/examples/common/src/v4.rs)
+in Wasm linear memory. Use [`wg_v4_plugin!`](../../plugins/rust/examples/common/src/v4.rs)
 for a Rust event guest, or `wg_v4_metadata!` for lifecycle metadata.
 
 ## Exports and capabilities

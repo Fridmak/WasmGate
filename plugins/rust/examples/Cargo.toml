@@ -15,7 +15,7 @@ members = [
 resolver = "2"
 
 # All example plugins are tiny no_std cdylibs. Keeping the profile here means
-# every crate under plugins/examples is built the same way.
+# every crate under plugins/rust/examples is built the same way.
 [profile.release]
 opt-level = "z"
 lto = true

@@ -25,7 +25,7 @@ OUT contract; it is not a JSON or secret-redaction implementation. Opaque
 `stream` guests do not mutate traffic. `once` can see incomplete messages.
 
 Most guests use the raw `wg-common` bindings. `secret_redact` is the
-SDK-level reference: it uses `wg-sdk` (`plugins/sdk/`) for the policy context,
+SDK-level reference: it uses `wg-sdk` (`plugins/rust/sdk/`) for the policy context,
 effect writer, matcher and JSON string scanner. The template copied by
 `wasmgate plugin new` is also on `wg-sdk`.
 
@@ -38,7 +38,7 @@ stack used by the committed artifacts. Building from the repository root with
 bytes.
 
 ```bash
-cd plugins/examples
+cd plugins/rust/examples
 cargo test --locked -p wg-common -p secret_redact
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 for guest in */*.wasm; do
@@ -49,7 +49,7 @@ done
 Test the SDK on its own:
 
 ```bash
-cd plugins/sdk
+cd plugins/rust/sdk
 cargo test --locked
 ```
 
