@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -348,5 +349,46 @@ func TestOverlapForwardedBytesAreFresh(t *testing.T) {
 	}
 	if !bytes.Equal(forwarded, body) {
 		t.Fatalf("guest blocks concatenate to %q, want %q", forwarded, body)
+	}
+}
+
+// zeroEngine accepts every event without recording it, so the benchmark
+// isolates the session's overlap bookkeeping from the fake engine's copies.
+type zeroEngine struct{ plan abi4.Plan }
+
+func (e zeroEngine) Plan() abi4.Plan { return e.plan }
+func (e zeroEngine) Caps() abi4.Caps { return 0 }
+func (e zeroEngine) OnEventResult(context.Context, uint64, abi4.Phase, abi4.Flags, abi4.Event) (abi4.EventResult, error) {
+	return allowResult(), nil
+}
+
+// BenchmarkOverlapBody reports the per-byte cost of carrying the maximum
+// overlap against no overlap on the same 32 KiB unit stream.
+func BenchmarkOverlapBody(b *testing.B) {
+	const unitSize = 32 * 1024
+	unit := bytes.Repeat([]byte("x"), unitSize)
+	for _, overlap := range []int{0, abi4.MaxOverlap} {
+		b.Run(fmt.Sprintf("overlap=%d", overlap), func(b *testing.B) {
+			o := Options{HeadPolicy: HeadEach, Body: BodyRequest, Overlap: overlap, InspectTimeout: time.Second}
+			defaults(&o)
+			sess, err := New(context.Background(), zeroEngine{plan: abi4.InspectRequestHeaders | abi4.InspectRequestBody}, o, 1, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer func() { _ = sess.Close() }()
+			ctx := context.Background()
+			b.ReportAllocs()
+			b.SetBytes(unitSize)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				flags := abi4.Flags(0)
+				if i == 0 {
+					flags = abi4.FlagFirst
+				}
+				if _, err := sess.dispatchBodyUnit(ctx, abi4.PhaseRequestBody, dirRequest, unit, flags); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
