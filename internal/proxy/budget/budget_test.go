@@ -149,6 +149,48 @@ func TestEngineGatesOnEvent(t *testing.T) {
 	}
 }
 
+// TestEngineGatesPreDialMeta covers the entry points that carry pre-dial
+// metadata. The embedded adapters call the inner engine directly, so a missing
+// override would let once mode and header inspection spend guest time outside
+// both budgets.
+func TestEngineGatesPreDialMeta(t *testing.T) {
+	ctx := context.Background()
+
+	opaque := loadStreamGuard(t)
+	defer opaque.Release()
+	metrics := observe.NewMetrics()
+	spent := NewConnBudget(time.Nanosecond)
+	spent.Charge(time.Second)
+	e := &Engine{Engine: opaque, Budget: spent, Metrics: metrics, Listener: "edge"}
+
+	verdict, err := e.OnOpaqueFirstMeta(ctx, 1, []byte("hello"), abi4.PreDialMeta{})
+	if err != nil {
+		t.Fatalf("exhausted budget returned error %v, want a plain deny", err)
+	}
+	if verdict != abi4.VerdictDeny {
+		t.Fatalf("OnOpaqueFirstMeta verdict = %d, want deny", verdict)
+	}
+	if got := metrics.Snapshot().BudgetDenied["edge"]; got != 1 {
+		t.Fatalf("budget denied metric = %d, want 1", got)
+	}
+
+	headers := loadExample(t, "http_guard", abi4.InspectRequestHeaders)
+	defer headers.Release()
+	he := &Engine{Engine: headers, Budget: spent, Metrics: metrics, Listener: "edge"}
+	head := []byte("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	if v, err := he.OnRequestHeadersMeta(ctx, 1, head, abi4.PreDialMeta{}); err != nil || v != abi4.VerdictDeny {
+		t.Fatalf("OnRequestHeadersMeta = (%v, %v), want deny", v, err)
+	}
+	if got := metrics.Snapshot().BudgetDenied["edge"]; got != 2 {
+		t.Fatalf("budget denied metric = %d, want 2", got)
+	}
+
+	fresh := &Engine{Engine: opaque, Budget: NewConnBudget(time.Second), Metrics: metrics, Listener: "edge"}
+	if v, err := fresh.OnOpaqueFirstMeta(ctx, 2, []byte("hello"), abi4.PreDialMeta{}); err != nil || v != abi4.VerdictAllow {
+		t.Fatalf("fresh OnOpaqueFirstMeta = (%v, %v), want allow", v, err)
+	}
+}
+
 // TestEnginePinnedBudget covers the pinned state model: a reserved instance
 // goes through the same gate as pooled calls and cannot escape the budget.
 func TestEnginePinnedBudget(t *testing.T) {

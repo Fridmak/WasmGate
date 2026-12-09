@@ -36,6 +36,21 @@ func (e *Engine) OnRequestHeaders(ctx context.Context, connID uint64, block []by
 	return e.OnRequestHeadersMeta(ctx, connID, block, PreDialMeta{})
 }
 
+// IndexRequestHead builds the request-head event for block. It is the single
+// definition of how a head becomes an event, shared by the engine adapter and
+// by any decorator that has to dispatch through its own gate. index must have
+// room for the head's fields; the returned Event borrows it.
+func IndexRequestHead(block []byte, meta PreDialMeta, index []Ent) (Event, error) {
+	n, start, err := SplitHeaders(block, index)
+	if err != nil {
+		return Event{}, err
+	}
+	return Event{
+		Block: meta.Block(block), Index: index[:n], Start: &start,
+		Conn: meta.Conn, Counters: meta.Counters,
+	}, nil
+}
+
 // OnRequestHeadersMeta is OnRequestHeaders with pre-dial metadata. The head is
 // still indexed without the metadata payload so the trailing SNI and ALPN
 // bytes cannot be mistaken for a body; the event block carries the extended
@@ -50,14 +65,11 @@ func (e *Engine) OnRequestHeadersMeta(ctx context.Context, connID uint64, block 
 		buf = &b
 	}
 	defer e.idxPool.Put(buf)
-	n, start, err := SplitHeaders(block, *buf)
+	ev, err := IndexRequestHead(block, meta, *buf)
 	if err != nil {
 		return VerdictDeny, err
 	}
-	return e.OnEvent(ctx, connID, PhaseRequestHeaders, FlagFirst|FlagLast, Event{
-		Block: meta.Block(block), Index: (*buf)[:n], Start: &start,
-		Conn: meta.Conn, Counters: meta.Counters,
-	})
+	return e.OnEvent(ctx, connID, PhaseRequestHeaders, FlagFirst|FlagLast, ev)
 }
 
 // OnOpaqueFirst is the pre-dial opaque first client-to-server chunk entry point.

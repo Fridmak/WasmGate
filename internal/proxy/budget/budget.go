@@ -370,7 +370,36 @@ func (p *Pinned) Close() error { return p.inner.Close() }
 
 // OnOpaqueFirst dispatches the pre-dial first client-to-server chunk.
 func (e *Engine) OnOpaqueFirst(ctx context.Context, connID uint64, chunk []byte) (abi4.Verdict, error) {
-	return e.OnEvent(ctx, connID, abi4.PhaseOpaqueStream, abi4.FlagFirst|abi4.FlagClientToServer, abi4.Event{Block: chunk})
+	return e.OnOpaqueFirstMeta(ctx, connID, chunk, abi4.PreDialMeta{})
+}
+
+// OnOpaqueFirstMeta is OnOpaqueFirst with pre-dial metadata. The embedded
+// adapter would call OnEvent on the inner engine and bypass the gate, so the
+// decorator builds the event itself.
+func (e *Engine) OnOpaqueFirstMeta(ctx context.Context, connID uint64, chunk []byte, meta abi4.PreDialMeta) (abi4.Verdict, error) {
+	return e.OnEvent(ctx, connID, abi4.PhaseOpaqueStream, abi4.FlagFirst|abi4.FlagClientToServer, abi4.Event{
+		Block: meta.Block(chunk), Conn: meta.Conn, Counters: meta.Counters,
+	})
+}
+
+// OnRequestHeaders dispatches a complete request head through the gate.
+func (e *Engine) OnRequestHeaders(ctx context.Context, connID uint64, block []byte) (abi4.Verdict, error) {
+	return e.OnRequestHeadersMeta(ctx, connID, block, abi4.PreDialMeta{})
+}
+
+// OnRequestHeadersMeta is OnRequestHeaders with pre-dial metadata. The head is
+// indexed here from block alone, so trailing SNI and ALPN bytes cannot be
+// mistaken for a body, and the event then goes through the ordinary gate.
+func (e *Engine) OnRequestHeadersMeta(ctx context.Context, connID uint64, block []byte, meta abi4.PreDialMeta) (abi4.Verdict, error) {
+	if e == nil || e.Engine == nil {
+		return abi4.VerdictAllow, nil
+	}
+	var index [abi4.DefaultHeaderIndexCap]abi4.Ent
+	ev, err := abi4.IndexRequestHead(block, meta, index[:])
+	if err != nil {
+		return abi4.VerdictDeny, err
+	}
+	return e.OnEvent(ctx, connID, abi4.PhaseRequestHeaders, abi4.FlagFirst|abi4.FlagLast, ev)
 }
 
 // OnOpaqueChunk dispatches one opaque chunk. dir 0 is client-to-server and
