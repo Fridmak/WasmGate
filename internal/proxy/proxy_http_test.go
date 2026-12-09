@@ -118,7 +118,7 @@ func TestProxyHeadersModeLoadsBodyGuardWithReadOnlyPlan(t *testing.T) {
 	backend := startEcho(t)
 	cfg := validated(t, edgeConfig([]string{backend}, func(lc *config.ListenerConfig) {
 		lc.Plugin = config.PluginConfig{
-			Path:           "../../plugins/examples/http_body_guard/http_body_guard.wasm",
+			Path:           "../../plugins/rust/examples/http_body_guard/http_body_guard.wasm",
 			DataMode:       config.DataModeHeaders,
 			Timeout:        time.Second,
 			MaxHeaderBytes: 1024,

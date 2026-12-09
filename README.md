@@ -161,9 +161,10 @@ internal/controlplane/identity/ enrollment and certificate files
 internal/controlplane/release/ signed releases and artifacts
 internal/controlplane/session/ transport, heartbeat and dispatch
 control-plane/         C# control plane and tests
-plugins/examples/      ten reference plugins (Rust, prebuilt .wasm)
-plugins/sdk/           wg-sdk author crate for ABI v4 policies
-plugins/template/      starting point for wasmgate plugin new
+plugins/rust/examples/  ten reference plugins (Rust, prebuilt .wasm)
+plugins/rust/sdk/       wg-sdk author crate for ABI v4 policies
+plugins/rust/template/  starting point for wasmgate plugin new
+plugins/go/             reserved for a future Go SDK
 configs/               example and showcase configurations
 deployments/           deployment scenarios, Dockerfiles, systemd, dev certificates
 benchmarks/            raw benchmark output

@@ -94,7 +94,7 @@ keep-alive messages are not forwarded.
 
 ## Minimal Rust guest
 
-The reference SDK is `plugins/examples/common`. An event guest exports the v4
+The reference SDK is `plugins/rust/examples/common`. An event guest exports the v4
 surface through `wg_v4_plugin!`:
 
 ```rust
@@ -115,17 +115,17 @@ fn inspect(call: v4::Call, event: v4::Event<'_>, _out: &mut v4::Output<'_>) -> i
 
 A lifecycle-only guest uses `wg_v4_metadata!(v4::CAP_LIFECYCLE)` and exports
 `on_accept`/`on_close` or `on_close_ex` directly, as in
-[`ipguard`](../../plugins/examples/ipguard/src/lib.rs). The macro adds
+[`ipguard`](../../plugins/rust/examples/ipguard/src/lib.rs). The macro adds
 `CapBlob`; lifecycle metadata does not.
 
 ## Build and validate
 
-Run Cargo from `plugins/examples`; Cargo reads `.cargo/config.toml` only from
+Run Cargo from `plugins/rust/examples`; Cargo reads `.cargo/config.toml` only from
 the working directory, and that file pins the 16 KiB wasm stack used by the
 committed guests.
 
 ```bash
-cd plugins/examples
+cd plugins/rust/examples
 cargo test --locked -p wg-common
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 ```

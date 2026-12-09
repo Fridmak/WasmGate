@@ -17,7 +17,7 @@
 //! structurally malformed, or is larger than [`MAX_BODY`], is denied.
 //!
 //! This is the SDK-level counterpart of the raw `wg-common` guest in
-//! `plugins/examples/http_body_guard`.
+//! `plugins/rust/examples/http_body_guard`.
 
 #![no_std]
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

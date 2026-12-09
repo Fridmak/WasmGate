@@ -82,7 +82,7 @@ benchmark names.
 | `http_body_guard` | not recorded | — | — | no benchmark row exists |
 
 `stream_guard` and `http_body_guard` are shipped example Wasm modules
-(`plugins/examples/`), not benchmark rows. No results file contains numbers for
+(`plugins/rust/examples/`), not benchmark rows. No results file contains numbers for
 them. Measuring them means wiring the example `.wasm` into a benchmark of the
 `stream` and `headers` paths; that is not part of the P0 scaffolding as
 accepted and is left as a follow-up.

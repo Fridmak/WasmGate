@@ -25,5 +25,5 @@ state
 
 # Local/generated material that should never enter a build context
 local/
-plugins/examples/target/
+plugins/rust/examples/target/
 deployments/certs/

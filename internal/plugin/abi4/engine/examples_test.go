@@ -28,7 +28,7 @@ func TestReferenceGuests(t *testing.T) {
 		{"stream_guard", InspectOpaqueStream, 0, "hello", VerdictAllow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join("..", "..", "..", "..", "plugins", "examples", tc.name, tc.name+".wasm")
+			path := filepath.Join("..", "..", "..", "..", "plugins", "rust", "examples", tc.name, tc.name+".wasm")
 			e, err := LoadFile(ctx, path, Options{Plan: tc.plan, RoutePools: tc.routes})
 			if err != nil {
 				t.Fatal(err)

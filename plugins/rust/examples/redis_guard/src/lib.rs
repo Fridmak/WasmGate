@@ -7,7 +7,7 @@
 //!
 //! ```yaml
 //! plugin:
-//!   path: "plugins/examples/redis_guard/redis_guard.wasm"
+//!   path: "plugins/rust/examples/redis_guard/redis_guard.wasm"
 //!   data_mode: "stream"
 //! ```
 //!

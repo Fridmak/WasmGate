@@ -22,12 +22,12 @@ func TestGuestsHaveNoImports(t *testing.T) {
 	}{
 		{
 			name:     "secret_redact",
-			path:     filepath.Join("..", "..", "plugins", "examples", "secret_redact", "secret_redact.wasm"),
+			path:     filepath.Join("..", "..", "plugins", "rust", "examples", "secret_redact", "secret_redact.wasm"),
 			required: true,
 		},
 		{
 			name:     "template",
-			path:     filepath.Join("..", "..", "plugins", "template", "testdata", "template.wasm"),
+			path:     filepath.Join("..", "..", "plugins", "rust", "template", "testdata", "template.wasm"),
 			required: false,
 		},
 	}

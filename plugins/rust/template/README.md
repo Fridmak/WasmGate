@@ -24,9 +24,10 @@ The artifact is
 `target/wasm32-unknown-unknown/release/wasmgate_plugin.wasm`. Rename the
 package in `Cargo.toml` if you want a different file name.
 
-The `wg-sdk` dependency points at `../sdk`, which is correct when this project
-is created under a checkout's `plugins/` directory. If you move it, update the
-path in `Cargo.toml`. `.cargo/config.toml` sets the 16 KiB wasm stack used by
+The `wg-sdk` dependency points at `../sdk`, which is correct for the template as
+checked out in `plugins/rust/template`. A project created by
+`wasmgate plugin new` lands in `plugins/<name>` by default, so point the path in
+its `Cargo.toml` at `<checkout>/plugins/rust/sdk`. `.cargo/config.toml` sets the 16 KiB wasm stack used by
 the repository's reference guests; build from this directory so Cargo reads it.
 
 ## Test locally

@@ -40,7 +40,7 @@ fit the kernel windows derived from `max_buffered_body: 32768`.
 
 ```yaml
 plugin:
-  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  path: "../plugins/rust/examples/secret_redact/secret_redact.wasm"
   data_mode: http
   head_policy: each
   body_policy: both
@@ -53,7 +53,7 @@ For cross-unit detection instead of buffering:
 
 ```yaml
 plugin:
-  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  path: "../plugins/rust/examples/secret_redact/secret_redact.wasm"
   data_mode: http
   head_policy: each
   body_policy: both
@@ -67,11 +67,11 @@ The fixtures include a key cut between two units
 
 The policy is about 40 lines; the native tests cover masking, nesting, every
 offset, malformed bodies, the scratch limit and idempotence. Build and test
-from `plugins/examples`:
+from `plugins/rust/examples`:
 
 ```bash
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 cargo test --locked -p wg-common -p secret_redact
-wasmgate plugin test --wasm plugins/examples/secret_redact/secret_redact.wasm \
-                     --fixtures plugins/examples/secret_redact/fixtures
+wasmgate plugin test --wasm plugins/rust/examples/secret_redact/secret_redact.wasm \
+                     --fixtures plugins/rust/examples/secret_redact/fixtures
 ```
