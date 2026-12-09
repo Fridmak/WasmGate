@@ -439,6 +439,40 @@ func BenchmarkProxyComparison(b *testing.B) {
 	}
 }
 
+// BenchmarkConnChurn measures accepted-and-closed connections per second for
+// the same targets. It isolates the cost the bulk benchmarks hide: the ABI v4
+// lifecycle hook and the rate limiter run once per connection, so a plugin that
+// costs microseconds per accept is invisible while a long-lived connection
+// relays megabytes, but shows up here. The client closes immediately, so no
+// payload crosses the proxy.
+func BenchmarkConnChurn(b *testing.B) {
+	targets := []struct {
+		name  string
+		start func(testing.TB, string) string
+	}{
+		{"direct", func(_ testing.TB, be string) string { return be }},
+		{"wasmgate_l4", func(tb testing.TB, be string) string { return startProxy(tb, be, 0) }},
+		{"wasmgate_ratelimit", startWasmGateRateLimit},
+		{"wasmgate_plugin", startWasmGatePlugin},
+		{"wasmgate_full", startWasmGateFull},
+	}
+
+	for _, tc := range targets {
+		b.Run(tc.name, func(b *testing.B) {
+			backend := startEcho(b)
+			target := tc.start(b, backend)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				c, err := net.Dial("tcp", target)
+				if err != nil {
+					b.Fatalf("dial: %v", err)
+				}
+				_ = c.Close()
+			}
+		})
+	}
+}
+
 func benchThroughputAddr(b *testing.B, target string, size int) {
 	conn := dial(b, target)
 	defer conn.Close()
