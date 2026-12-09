@@ -164,7 +164,10 @@ control-plane/         C# control plane and tests
 plugins/rust/examples/  ten reference plugins (Rust, prebuilt .wasm)
 plugins/rust/sdk/       wg-sdk author crate for ABI v4 policies
 plugins/rust/template/  starting point for wasmgate plugin new
-plugins/go/             reserved for a future Go SDK
+plugins/go/sdk/         wg author package for TinyGo policies
+plugins/go/examples/    ipguard lifecycle guest (Go, prebuilt .wasm)
+plugins/go/template/    Go starting point for wasmgate plugin new --lang go
+plugins/conformance/    language-independent policy fixtures
 configs/               example and showcase configurations
 deployments/           deployment scenarios, Dockerfiles, systemd, dev certificates
 benchmarks/            raw benchmark output
