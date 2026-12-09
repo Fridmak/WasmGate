@@ -94,6 +94,15 @@ jobs:
       - name: go test
         run: go test -count=1 ${{ matrix.race }} ./...
 
+      # The Go SDK and its template are separate modules, so the root
+      # `go test ./...` does not reach them. They carry the author-facing
+      # primitives that plugins are written against.
+      - name: Go SDK and template tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          (cd plugins/go/sdk && go test -count=1 ./...)
+          (cd plugins/go/template && go test -count=1 ./...)
+
       # The showcase references every committed guest; -validate compiles them
       # through the real ABI loader, so a stale or invalid artifact fails here.
       - name: Validate showcase config and plugins (Linux)
@@ -124,6 +133,15 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo test --locked -p wg-common
+
+      # The SDK and both templates are separate workspaces under plugins/rust.
+      # They carry the author API and the reference lifecycle guest, which the
+      # examples workspace never compiles.
+      - name: SDK and template tests
+        run: |
+          (cd ../sdk && cargo fmt --all -- --check && cargo test --locked)
+          (cd ../template && cargo fmt --all -- --check && cargo test --locked)
+          (cd ../template-lifecycle && cargo fmt --all -- --check && cargo test --locked)
 
       - name: Build Wasm guests
         run: cargo build --locked --workspace --release --target wasm32-unknown-unknown
