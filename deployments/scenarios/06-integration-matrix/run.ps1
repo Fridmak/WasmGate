@@ -1,21 +1,35 @@
 # Runs the integration stack: control plane, backends, data plane and the
-# scenario client. Everything lives under local/ and is not committed.
+# scenario client. The stack lives under deployments/scenarios/06-integration-matrix.
 #
-#   pwsh -File local/integration/run.ps1          # up, deploy, test
-#   pwsh -File local/integration/run.ps1 -Down    # tear down
+#   pwsh -File deployments/scenarios/06-integration-matrix/run.ps1          # up, deploy, test
+#   pwsh -File deployments/scenarios/06-integration-matrix/run.ps1 -Down    # tear down
 param(
     [switch]$Down,
     [switch]$Keep
 )
 
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $here = $PSScriptRoot
 $compose = Join-Path $here 'compose.yml'
 
 function Compose {
     & docker compose -f $compose @args
     if ($LASTEXITCODE -ne 0) { throw "docker compose $($args -join ' ') failed" }
+}
+
+# Compose requires every token variable even for `down`; use placeholders when
+# tearing down or when the caller has not supplied them yet.
+if (-not $env:WASMGATE_CP_ADMIN_TOKEN) {
+    $env:WASMGATE_CP_ADMIN_TOKEN = 'cp-' + ([guid]::NewGuid().ToString('N'))
+}
+if (-not $env:WASMGATE_ADMIN_TOKEN) {
+    $env:WASMGATE_ADMIN_TOKEN = 'dp-' + ([guid]::NewGuid().ToString('N'))
+}
+if (-not $env:WASMGATE_ENROLL_TOKEN) {
+    $env:WASMGATE_ENROLL_TOKEN = 'down-token'
+}
+if (-not $env:WASMGATE_AGENT_ID) {
+    $env:WASMGATE_AGENT_ID = '00000000-0000-0000-0000-000000000000'
 }
 
 if ($Down) {
@@ -25,12 +39,6 @@ if ($Down) {
 
 # Tokens are per run: the control plane keeps its SQLite volume, so the admin
 # token must match the environment used when it was first created.
-if (-not $env:WASMGATE_CP_ADMIN_TOKEN) {
-    $env:WASMGATE_CP_ADMIN_TOKEN = 'cp-' + ([guid]::NewGuid().ToString('N'))
-}
-if (-not $env:WASMGATE_ADMIN_TOKEN) {
-    $env:WASMGATE_ADMIN_TOKEN = 'dp-' + ([guid]::NewGuid().ToString('N'))
-}
 
 Write-Host '== certificate for gRPC (SAN control-plane)'
 & go run (Join-Path $here 'certs') (Join-Path $here 'certs')
@@ -76,7 +84,7 @@ $env:WASMGATE_AGENT_ID = $agentID
 Write-Host "   agent $agentID"
 
 Write-Host '== start data plane'
-Compose --profile dp up -d data-plane
+Compose --profile dp up -d --build data-plane
 
 Write-Host '== wait for the data plane listener on 18081'
 $deadline = (Get-Date).AddMinutes(3)
@@ -90,6 +98,18 @@ while ($true) {
         throw 'data plane did not answer on 18081'
     }
     Start-Sleep -Seconds 2
+}
+
+Write-Host '== wait for the agent control session'
+$deadline = (Get-Date).AddMinutes(2)
+while ($true) {
+    $log = (Compose logs --tail 200 data-plane 2>$null) -join "`n"
+    if ($log -match 'control-plane session opened') { break }
+    if ((Get-Date) -gt $deadline) {
+        Compose logs --tail 80 data-plane
+        throw 'agent did not open a control session'
+    }
+    Start-Sleep -Seconds 1
 }
 
 Write-Host '== publish the release that adds listener 8089'
