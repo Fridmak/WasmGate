@@ -72,6 +72,17 @@ func TestCapSpans(t *testing.T) {
 	}
 }
 
+func TestKnownCaps(t *testing.T) {
+	if !KnownCaps.Has(CapSpans | CapBodyReplace | CapSSEEvents | CapRateCounters | CapOverlap) {
+		t.Fatalf("KnownCaps = %#x misses a defined bit", KnownCaps)
+	}
+	// Bit 10 is reserved for CapHeaderOps (P4c) and must be added to KnownCaps
+	// together with that constant, not before.
+	if KnownCaps.Has(1 << 10) {
+		t.Fatalf("KnownCaps = %#x declares an undefined bit", KnownCaps)
+	}
+}
+
 func TestValidateVerdict(t *testing.T) {
 	if err := ValidateVerdict(VerdictAllow, 0); err != nil {
 		t.Fatalf("allow: %v", err)

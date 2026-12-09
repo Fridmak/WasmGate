@@ -60,9 +60,14 @@ type Options struct {
 	Plan           Plan
 	// RequiredCaps adds policy-specific requirements to Plan.RequiredCaps.
 	RequiredCaps Caps
-	InCap        int
-	OutCap       int
-	RoutePools   int
+	// AllowSpans permits the guest to return OUT section 9 (span records) on
+	// body phases. It is a host policy decision and is never derived from Plan,
+	// so a listener must enable it explicitly. New rejects AllowSpans unless
+	// RequiredCaps contains CapSpans.
+	AllowSpans bool
+	InCap      int
+	OutCap     int
+	RoutePools int
 	// HeaderIndexCap is the maximum number of headers accepted by
 	// OnRequestHeaders. Zero selects DefaultHeaderIndexCap.
 	HeaderIndexCap int
@@ -98,6 +103,7 @@ type Engine struct {
 	required    Caps
 	caps        Caps
 	abi         uint32
+	allowSpans  bool
 	inCap       uint32
 	outCap      uint32
 	timeout     time.Duration
@@ -166,6 +172,9 @@ func New(ctx context.Context, wasmBytes []byte, opts Options) (*Engine, error) {
 	if opts.RoutePools < 0 {
 		opts.RoutePools = 0
 	}
+	if opts.AllowSpans && !opts.RequiredCaps.Has(CapSpans) {
+		return nil, errors.New("abi4: AllowSpans requires CapSpans in RequiredCaps")
+	}
 
 	loadCtx, cancel := context.WithTimeout(ctx, DefaultLoadTimeout)
 	defer cancel()
@@ -193,6 +202,7 @@ func New(ctx context.Context, wasmBytes []byte, opts Options) (*Engine, error) {
 		loadTimeout: DefaultLoadTimeout,
 		routePools:  opts.RoutePools,
 		headerCap:   opts.HeaderIndexCap,
+		allowSpans:  opts.AllowSpans,
 		pool:        make(chan *instance, maxIdleInstances),
 		sem:         make(chan struct{}, opts.MaxInstances),
 	}

@@ -66,6 +66,11 @@ const (
 	CapRateCounters = plan.CapRateCounters
 	CapSSEEvents    = plan.CapSSEEvents
 	CapBodyReplace  = plan.CapBodyReplace
+	CapSpans        = plan.CapSpans
+
+	// KnownCaps is every capability bit this kernel defines; unknown bits are
+	// rejected at load.
+	KnownCaps = plan.KnownCaps
 
 	VerdictAllow = plan.VerdictAllow
 	VerdictDeny  = plan.VerdictDeny

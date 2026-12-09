@@ -8,18 +8,25 @@ import (
 	"time"
 )
 
-// EventResult is the validated result of one event. Mutation, BodyReplace and
-// State, if present, are owned by the caller and do not alias guest memory. The
-// presence flags distinguish an explicitly empty section from an omitted
-// section. Mutation and BodyReplace are mutually exclusive.
+// EventResult is the validated result of one event. Mutation, BodyReplace,
+// Spans and State, if present, are owned by the caller and do not alias guest
+// memory. The presence flags distinguish an explicitly empty section from an
+// omitted section. Mutation and BodyReplace are mutually exclusive, and Spans
+// cannot be combined with either of them in one event (output.ParseOutput
+// enforces both rules).
 type EventResult struct {
 	Verdict            Verdict
 	Mutation           []byte
 	MutationPresent    bool
 	BodyReplace        []byte
 	BodyReplacePresent bool
-	State              []byte
-	StatePresent       bool
+	// Spans is a host-owned copy of OUT section 9: raw little-endian {off u32,
+	// len u32} records of eight bytes each. Record validation belongs to the
+	// redaction layer.
+	Spans        []byte
+	SpansPresent bool
+	State        []byte
+	StatePresent bool
 	// Elapsed is the guest execution time of the on_event call. It excludes
 	// the time spent waiting to borrow an instance and is zero when no guest
 	// call was made.
@@ -40,7 +47,7 @@ type PinnedEngine interface {
 // has no policy for, rather than silently dropping successful guest output.
 func (e *Engine) OnEvent(ctx context.Context, connID uint64, phase Phase, flags Flags, ev Event) (Verdict, error) {
 	result, err := e.OnEventResult(ctx, connID, phase, flags, ev)
-	if err == nil && (result.MutationPresent || result.StatePresent || result.BodyReplacePresent) {
+	if err == nil && (result.MutationPresent || result.StatePresent || result.BodyReplacePresent || result.SpansPresent) {
 		return VerdictDeny, errors.New("abi4: effects are not enabled for this event")
 	}
 	return result.Verdict, err
@@ -194,6 +201,15 @@ func (e *Engine) invoke(ctx context.Context, inst *instance, connID uint64, phas
 			if parsed.BodyReplacePresent && !inst.caps.Has(CapBodyReplace) {
 				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: output body replacement requires CapBodyReplace")
 			}
+			if parsed.SpansPresent && !inst.caps.Has(CapSpans) {
+				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: output spans require CapSpans")
+			}
+			if parsed.SpansPresent && !e.allowSpans {
+				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: output spans are not allowed by policy")
+			}
+			if parsed.SpansPresent && phase != PhaseRequestBody && phase != PhaseResponseBody {
+				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: output spans require a body phase")
+			}
 			if parsed.BodyReplacePresent && e.plan&InspectBodyReplace == 0 {
 				return EventResult{Verdict: VerdictDeny, Elapsed: elapsed}, false, errors.New("abi4: output body replacement is not in the inspection plan")
 			}
@@ -207,6 +223,8 @@ func (e *Engine) invoke(ctx context.Context, inst *instance, connID uint64, phas
 				result.MutationPresent = parsed.MutationPresent
 				result.BodyReplace = append([]byte(nil), parsed.BodyReplace...)
 				result.BodyReplacePresent = parsed.BodyReplacePresent
+				result.Spans = append([]byte(nil), parsed.Spans...)
+				result.SpansPresent = parsed.SpansPresent
 				result.State = append([]byte(nil), parsed.State...)
 				result.StatePresent = parsed.StatePresent
 			}

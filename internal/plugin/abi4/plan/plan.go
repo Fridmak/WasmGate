@@ -208,6 +208,14 @@ const (
 	CapBodyReplace Caps = 1 << 14
 )
 
+// KnownCaps is every capability bit this kernel defines. Bits outside this set
+// are rejected at load: a guest must not declare a feature the kernel cannot
+// enforce. Bit 10 stays reserved for header ops until that capability is
+// defined.
+const KnownCaps = CapBlob | CapHeaderIndex | CapStartLine | CapConnInfo |
+	CapStateIn | CapStateOut | CapOpaque | CapMutation | CapLifecycle |
+	CapSpans | CapOverlap | CapRateCounters | CapSSEEvents | CapBodyReplace
+
 // Has reports whether all bits in need are present.
 func (c Caps) Has(need Caps) bool { return c&need == need }
 

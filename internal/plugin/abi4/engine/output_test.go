@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"strings"
@@ -214,5 +215,161 @@ func TestEngineNonAllowDoesNotReturnOutput(t *testing.T) {
 		if err != nil || result.Verdict != v || result.StatePresent || result.MutationPresent {
 			t.Fatalf("result = (%+v, %v), want verdict %d without output", result, err, v)
 		}
+	}
+}
+
+// spanRecord builds one raw OUT section 9 record: {off u32, len u32}.
+func spanRecord(off, length uint32) []byte {
+	var rec [8]byte
+	binary.LittleEndian.PutUint32(rec[0:], off)
+	binary.LittleEndian.PutUint32(rec[4:], length)
+	return rec[:]
+}
+
+func TestEngineAcceptsSpans(t *testing.T) {
+	ctx := context.Background()
+	spans := spanRecord(1, 4)
+	e, err := New(ctx, outputModule(outputEvent(t, Output{Spans: spans, SpansPresent: true}, VerdictAllow), headerCaps|CapSpans), Options{
+		Plan:         InspectRequestHeaders | InspectRequestBody,
+		RequiredCaps: CapSpans,
+		AllowSpans:   true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	result, err := e.OnRequestBody(ctx, 1, FlagFirst|FlagLast, Event{Block: []byte("fresh-body")})
+	if err != nil || result.Verdict != VerdictAllow {
+		t.Fatalf("result = (%+v, %v)", result, err)
+	}
+	if !result.SpansPresent || !bytes.Equal(result.Spans, spans) {
+		t.Fatalf("spans = (%v, %x), want (true, %x)", result.SpansPresent, result.Spans, spans)
+	}
+}
+
+func TestEngineOwnsSpansAfterReturningInstance(t *testing.T) {
+	ctx := context.Background()
+	spans := spanRecord(2, 6)
+	// Grow once before writing OUT to exercise reacquiring the memory view.
+	body := []byte{0x00, 0x41, 0x01, 0x40, 0x00, 0x1a}
+	body = append(body, outputEvent(t, Output{Spans: spans, SpansPresent: true}, VerdictAllow)[1:]...)
+	e, err := New(ctx, outputModule(body, headerCaps|CapSpans), Options{
+		Plan:         InspectRequestHeaders | InspectRequestBody,
+		RequiredCaps: CapSpans,
+		AllowSpans:   true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	inst := <-e.pool
+	e.pool <- inst
+	result, err := e.OnRequestBody(ctx, 1, FlagFirst|FlagLast, Event{Block: []byte("fresh-body")})
+	if err != nil || result.Verdict != VerdictAllow || !result.SpansPresent {
+		t.Fatalf("result = (%+v, %v)", result, err)
+	}
+	// Simulate the next caller clearing this instance's OUT window.
+	out, ok := inst.mem.Read(testOutPtr, e.outCap)
+	if !ok {
+		t.Fatal("fixture lost OUT window")
+	}
+	clear(out)
+	if !bytes.Equal(result.Spans, spans) {
+		t.Fatalf("result aliases guest memory: %x, want %x", result.Spans, spans)
+	}
+}
+
+func TestEngineSpansRequirePolicy(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, outputModule(outputEvent(t, Output{Spans: spanRecord(0, 1), SpansPresent: true}, VerdictAllow), headerCaps|CapSpans), Options{
+		Plan: InspectRequestHeaders | InspectRequestBody,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	result, err := e.OnRequestBody(ctx, 1, FlagFirst|FlagLast, Event{Block: []byte("fresh")})
+	if err == nil || !strings.Contains(err.Error(), "policy") || result.Verdict != VerdictDeny || result.SpansPresent {
+		t.Fatalf("result = (%+v, %v), want deny/policy error", result, err)
+	}
+}
+
+func TestEngineSpansRequireBodyPhase(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, outputModule(outputEvent(t, Output{Spans: spanRecord(0, 1), SpansPresent: true}, VerdictAllow), headerCaps|CapSpans), Options{
+		Plan:         InspectRequestHeaders,
+		RequiredCaps: CapSpans,
+		AllowSpans:   true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	result, err := e.OnEventResult(ctx, 1, PhaseRequestHeaders, FlagFirst|FlagLast, testEngineEvent())
+	if err == nil || !strings.Contains(err.Error(), "body phase") || result.Verdict != VerdictDeny || result.SpansPresent {
+		t.Fatalf("result = (%+v, %v), want deny/body phase error", result, err)
+	}
+}
+
+func TestEngineReadOnlyRejectsSpans(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, outputModule(outputEvent(t, Output{Spans: spanRecord(0, 1), SpansPresent: true}, VerdictAllow), headerCaps|CapSpans), Options{
+		Plan:         InspectRequestHeaders | InspectRequestBody,
+		RequiredCaps: CapSpans,
+		AllowSpans:   true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	v, err := e.OnEvent(ctx, 1, PhaseRequestBody, FlagFirst|FlagLast, Event{Block: []byte("fresh")})
+	if err == nil || !strings.Contains(err.Error(), "effects are not enabled") || v != VerdictDeny {
+		t.Fatalf("OnEvent = (%v, %v), want deny/effects error", v, err)
+	}
+}
+
+func TestEngineTruncatedBodyDropsSpans(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, outputModule(outputEvent(t, Output{Spans: spanRecord(0, 1), SpansPresent: true}, VerdictAllow), headerCaps|CapSpans), Options{
+		Plan:         InspectRequestHeaders | InspectRequestBody,
+		RequiredCaps: CapSpans,
+		AllowSpans:   true,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+	result, err := e.OnRequestBody(ctx, 1, FlagFirst|FlagLast|FlagTruncated, Event{Block: []byte("fresh")})
+	if err != nil || result.Verdict != VerdictAllow || result.SpansPresent || len(result.Spans) != 0 {
+		t.Fatalf("result = (%+v, %v), want allow without spans", result, err)
+	}
+}
+
+func TestEngineAllowSpansRequiresCap(t *testing.T) {
+	ctx := context.Background()
+	_, err := New(ctx, allowModule(), Options{Plan: InspectRequestHeaders, AllowSpans: true})
+	if err == nil || !strings.Contains(err.Error(), "AllowSpans") || !strings.Contains(err.Error(), "CapSpans") {
+		t.Fatalf("New = %v, want AllowSpans/CapSpans load error", err)
+	}
+}
+
+func TestEngineSpansRequireGuestCap(t *testing.T) {
+	ctx := context.Background()
+	_, err := New(ctx, outputModule(outputEvent(t, Output{Spans: spanRecord(0, 1), SpansPresent: true}, VerdictAllow), headerCaps), Options{
+		Plan:         InspectRequestHeaders | InspectRequestBody,
+		RequiredCaps: CapSpans,
+		AllowSpans:   true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "requires caps") {
+		t.Fatalf("New = %v, want requires caps load error", err)
+	}
+}
+
+func TestEngineRejectsUnknownCaps(t *testing.T) {
+	ctx := context.Background()
+	wasm := module([]byte{0x00, 0x42, 0x00, 0x0b}, 0x0400, uint64(headerCaps)|1<<15, 4096, 49152)
+	_, err := New(ctx, wasm, Options{Plan: InspectRequestHeaders})
+	if err == nil || !strings.Contains(err.Error(), "unknown capability bits") {
+		t.Fatalf("New = %v, want unknown capability bits error", err)
 	}
 }
