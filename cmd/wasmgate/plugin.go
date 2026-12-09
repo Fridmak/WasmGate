@@ -146,6 +146,15 @@ func printRunReport(w io.Writer, fixture plugindev.Fixture, result plugindev.Res
 		fmt.Fprintf(w, "mutation:  %d bytes\n", len(*result.Mutation))
 		fmt.Fprint(w, hex.Dump(*result.Mutation))
 	}
+	switch {
+	case result.BodyReplace == nil:
+		fmt.Fprintln(w, "replace:   none")
+	case len(*result.BodyReplace) == 0:
+		fmt.Fprintln(w, "replace:   0 bytes (present, empty)")
+	default:
+		fmt.Fprintf(w, "replace:   %d bytes\n", len(*result.BodyReplace))
+		fmt.Fprint(w, hex.Dump(*result.BodyReplace))
+	}
 	if result.State == nil {
 		fmt.Fprintln(w, "state:     none")
 	} else {

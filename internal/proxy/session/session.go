@@ -77,6 +77,19 @@ const (
 	MutationReplace
 )
 
+// BodyMode selects how an inspected message body is framed and delivered.
+type BodyMode uint8
+
+const (
+	// BodyFramed streams bounded units through the framed adapter. It is the
+	// default and keeps the pre-P2d byte-for-byte behaviour.
+	BodyFramed BodyMode = iota
+	// BodyBuffered accumulates the whole message body, dispatches one body
+	// event, and forwards nothing before the verdict. It requires a body
+	// policy and supports identity framing only.
+	BodyBuffered
+)
+
 // Options is the immutable per-connection session policy. It is resolved from
 // the listener configuration before the first event; the loop never reads
 // configuration strings.
@@ -92,6 +105,11 @@ type Options struct {
 	Body BodyPolicy
 	// Mutation selects whether allowed body events may replace bytes.
 	Mutation MutationMode
+	// BodyMode selects framed streaming or whole-message buffering.
+	BodyMode BodyMode
+	// MaxBufferedBody bounds one buffered message body in bytes and one
+	// replacement body. It is zero unless BodyMode is BodyBuffered.
+	MaxBufferedBody int64
 	// MaxHeader bounds one request or response head in bytes.
 	MaxHeader int
 	// MaxBody bounds one message body in bytes, per direction and message.
@@ -198,6 +216,20 @@ type Decision struct {
 	Mutation []byte
 	// MutationPresent distinguishes an empty replacement from no replacement.
 	MutationPresent bool
+	// BodyReplace is the complete replacement body of a buffered message.
+	BodyReplace []byte
+	// BodyReplacePresent distinguishes an empty replacement body from none.
+	BodyReplacePresent bool
+}
+
+// wholeMessageAdapter is implemented by an adapter that owns the final body
+// bytes and rewrites the message head. A buffered replacement can change the
+// body length, so the session must ask the adapter for the bytes after Replace.
+type wholeMessageAdapter interface {
+	// Head returns the head to forward. It is called after Replace.
+	Head() []byte
+	// Body returns the current body bytes. It is called after Replace.
+	Body() []byte
 }
 
 // BodyAdapter produces the body units of one message direction. Session never
@@ -279,6 +311,22 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 	}
 	if o.Mutation == MutationReplace && o.Body == BodyNone {
 		return nil, errors.New("proxy: body mutation requires a body policy")
+	}
+	if o.BodyMode != BodyFramed && o.BodyMode != BodyBuffered {
+		return nil, fmt.Errorf("proxy: invalid body mode %d", o.BodyMode)
+	}
+	if o.BodyMode == BodyBuffered {
+		if o.Body == BodyNone {
+			return nil, errBufferedPolicy
+		}
+		if o.Mutation == MutationReplace {
+			return nil, errBufferedMutation
+		}
+		if o.MaxBufferedBody <= 0 {
+			return nil, errBufferedMax
+		}
+	} else if o.MaxBufferedBody != 0 {
+		return nil, errBufferedMaxPolicy
 	}
 	if o.MaxHeader <= 0 {
 		return nil, fmt.Errorf("proxy: invalid max_header_bytes %d", o.MaxHeader)
@@ -369,9 +417,11 @@ func InspectFirstHead(ctx context.Context, eng Engine, o Options, connID uint64,
 }
 
 // firstMode reports whether the session runs the one-exchange compatibility
-// path: only the first request is inspected, and a body policy frames it.
+// path: only the first request is inspected, and a framed body policy frames
+// it. Buffered bodies always use the per-message loop, which delays the head
+// until the body verdict.
 func (s *Session) firstMode() bool {
-	return s.o.HeadPolicy == HeadFirst && s.o.Body != BodyNone
+	return s.o.HeadPolicy == HeadFirst && s.o.Body != BodyNone && s.o.BodyMode == BodyFramed
 }
 
 // Close releases the pinned instance, if any. It is safe to call twice and is
@@ -452,15 +502,18 @@ func (s *Session) inspectHead(ctx context.Context, dir direction, phase abi4.Pha
 }
 
 // bodyAdapter builds the adapter for one direction. Inspected directions use
-// the framed adapter; uninspected ones use head-only, which forwards the body
-// without producing plugin events. Both still enforce the declared length, so
-// the next message starts at the same byte.
-func bodyAdapter(inspect, mutate bool, r *connReader, f framer.Framing, lim framer.Limits) (BodyAdapter, error) {
+// the framed or buffered adapter; uninspected ones use head-only, which
+// forwards the body without producing plugin events. Both still enforce the
+// declared length, so the next message starts at the same byte.
+func (s *Session) bodyAdapter(inspect bool, head []byte, r *connReader, f framer.Framing) (BodyAdapter, error) {
 	if f.Kind != framer.Identity {
 		return nil, fmt.Errorf("%w: framing kind %d", framer.ErrFraming, f.Kind)
 	}
 	if inspect {
-		return newFramedAdapter(r, f, lim, mutate)
+		if s.o.BodyMode == BodyBuffered {
+			return newBufferedAdapter(head, r, f, s.o.MaxBufferedBody)
+		}
+		return newFramedAdapter(r, f, s.limits(), s.o.Mutation == MutationReplace)
 	}
-	return newHeadOnlyAdapter(r, f, lim)
+	return newHeadOnlyAdapter(r, f, s.limits())
 }

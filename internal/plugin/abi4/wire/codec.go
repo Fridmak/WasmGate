@@ -12,13 +12,14 @@ const (
 	MaxPayload    = 1 << 30
 	MaxU32        = 1<<32 - 1
 
-	SectionBlob      = 1
-	SectionIndex     = 2
-	SectionStartLine = 3
-	SectionConnInfo  = 4
-	SectionState     = 5
-	SectionMutation  = 6
-	SectionCounters  = 8
+	SectionBlob        = 1
+	SectionIndex       = 2
+	SectionStartLine   = 3
+	SectionConnInfo    = 4
+	SectionState       = 5
+	SectionMutation    = 6
+	SectionCounters    = 8
+	SectionBodyReplace = 11
 )
 
 type SectionView struct {

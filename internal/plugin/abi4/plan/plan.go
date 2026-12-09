@@ -45,6 +45,11 @@ const (
 	// InspectLifecycle enables the L4 on_accept/on_close hooks. It is valid
 	// alone for a connection-level listener; it does not use the envelope.
 	InspectLifecycle
+	// InspectBodyReplace allows a guest to return the complete replacement
+	// body of the current message. It requires a body phase, is valid only
+	// with body_mode buffered, and occupies bit 7 (128), the last bit of the
+	// uint8 plan. Bit 6 (64) is reserved for the SSE-events plan.
+	InspectBodyReplace Plan = 1 << 7
 )
 
 // HasLifecycle reports whether the plan enables L4 lifecycle hooks.
@@ -75,12 +80,15 @@ func (p Plan) Has(phase Phase) bool {
 
 // Validate rejects an empty or contradictory plan.
 func (p Plan) Validate() error {
-	const known = InspectRequestHeaders | InspectRequestBody | InspectResponseHeaders | InspectResponseBody | InspectOpaqueStream | InspectLifecycle
+	const known = InspectRequestHeaders | InspectRequestBody | InspectResponseHeaders | InspectResponseBody | InspectOpaqueStream | InspectLifecycle | InspectBodyReplace
 	if p == 0 {
 		return errors.New("abi4: inspection plan is empty")
 	}
 	if p&^known != 0 {
 		return errors.New("abi4: inspection plan contains unknown bits")
+	}
+	if p&InspectBodyReplace != 0 && p&(InspectRequestBody|InspectResponseBody) == 0 {
+		return errors.New("abi4: whole-body replacement requires a body phase")
 	}
 	if p&InspectOpaqueStream != 0 &&
 		p&(InspectRequestHeaders|InspectRequestBody|InspectResponseHeaders|InspectResponseBody) != 0 {
@@ -111,6 +119,9 @@ func (p Plan) RequiredCaps() Caps {
 	if p.HasLifecycle() {
 		c |= CapLifecycle
 	}
+	if p&InspectBodyReplace != 0 {
+		c |= CapBodyReplace
+	}
 	return c
 }
 
@@ -133,6 +144,11 @@ const (
 	// CapRateCounters enables IN section 8, the pre-dial rate-limiter snapshot.
 	// Bit 12 keeps 9-11 free for the spans, header-ops and overlap capabilities.
 	CapRateCounters Caps = 1 << 12
+	// CapBodyReplace allows the guest to return OUT section 11, the complete
+	// replacement body of one buffered message. It is independent of
+	// CapMutation: whole-body replacement is neither a same-length mutation nor
+	// combinable with one.
+	CapBodyReplace Caps = 1 << 14
 )
 
 // Has reports whether all bits in need are present.

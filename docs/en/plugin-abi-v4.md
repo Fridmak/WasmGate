@@ -34,6 +34,7 @@ are invalid. Route and deny verdicts never apply OUT effects.
 | 7 | `CapMutation` | Produce a replacement in OUT; the listener must also opt in |
 | 8 | `CapLifecycle` | Lifecycle plan with at least one lifecycle hook |
 | 12 | `CapRateCounters` | Kernel rate-limit snapshot on pre-dial events |
+| 14 | `CapBodyReplace` | Produce OUT section 11, the complete replacement body of a buffered message |
 
 Body phases do not require state or mutation. With the default engine, reserve
 at least 44 KiB at `wg_buf_ptr` (first 40 KiB used for IN); an OUT-capable guest
@@ -44,6 +45,17 @@ zero. The proxy stores state only for guests that opt into both state bits.
 An omitted state leaves it unchanged; an empty state clears its bytes but
 remains present in the next IN. Proxy replacements use chunks up to 2 KiB;
 the state slot then allows 1,984 bytes so both effects can fit in one OUT.
+
+A buffered listener sizes the windows from `max_buffered_body`: IN is the
+larger of 40 KiB (the framed header minimum) and `max_buffered_body + 4224`;
+OUT is `max_buffered_body + 4224`. The guest must export
+`wg_buf_len >= inCap + outCap` and `wg_out_len >= outCap`, and both windows
+must fit `max_memory_pages`. The Rust
+SDK's `wg_v4_plugin_window!(caps, handler, in_len, out_len)` macro declares
+explicit windows; `wg_v4_plugin!` keeps the 44 KiB / 4 KiB pair for framed
+guests, which is too small for a buffered replacement. `Event::whole_body()`
+returns the complete body of a buffered event and `Output::body_replace(body)`
+writes section 11.
 
 ## Phases and flags
 
@@ -62,6 +74,28 @@ event is emitted for a zero-length body. A short transport read can emit a
 terminal `Last | Truncated` event with an empty blob and `First` if no body
 event preceded it. Truncated events never commit effects or forward their
 bytes. Direction flags are for opaque events; both bits cannot be set.
+
+## Inspection plan bits
+
+The plan is the kernel-side set of inspected phases. A capability is required
+only when a plan bit needs it; a guest never declares the plan itself.
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 1 | `InspectRequestHeaders` | Dispatch request-header events |
+| 2 | `InspectRequestBody` | Dispatch request-body events |
+| 4 | `InspectResponseHeaders` | Dispatch response-header events |
+| 8 | `InspectResponseBody` | Dispatch response-body events |
+| 16 | `InspectOpaqueStream` | Dispatch opaque-stream events |
+| 32 | `InspectLifecycle` | Run lifecycle hooks |
+| 64 | *reserved* | SSE events (phase 6, P3) |
+| 128 | `InspectBodyReplace` | Accept OUT section 11 for a complete buffered body |
+
+`InspectBodyReplace` requires `InspectRequestBody` or `InspectResponseBody`.
+It is set only for a listener with `body_mode: buffered` and requires
+`CapBodyReplace` from the guest. It excludes an SSE-events plan (phase 6,
+P3). Bit 128 fills the last bit of the `uint8` plan; a future plan bit
+requires widening the field.
 
 ## Envelope layout
 
@@ -84,8 +118,13 @@ header index is capped at 512 entries by the engine.
 | 5 | State | In the arena, after the blob in IN; optional in OUT |
 | 6 | Replacement | OUT arena only |
 | 8 | Counters | Outside the arena, after it |
+| 11 | Body replacement | OUT arena only |
 
-`count` is zero on known sections other than the header index. Each index
+`count` is zero on known sections other than the header index. Mutation
+(section 6) and body replacement (section 11) are mutually exclusive in one
+event. Body replacement carries the complete message body of a `buffered`
+listener; the kernel validates it against `max_buffered_body`, recomputes
+`Content-Length`, and forwards every other head byte unchanged. Each index
 entry is `name_off:u32, value_off:u32, name_len:u16, value_len:u16, aux:u32`;
 the host emits `aux=0`. Name and value lie inside the blob and duplicate
 names remain separate. Start line is 24 bytes: three `u32` offsets followed

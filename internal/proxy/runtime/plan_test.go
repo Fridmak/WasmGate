@@ -173,24 +173,27 @@ func TestV4FeatureMatrix(t *testing.T) {
 		name, mode, body string
 		plan             abi4.Plan
 		pipeline         PluginMode
+		caps             uint64
 	}{
-		{"lifecycle", "", "", abi4.InspectLifecycle, PluginLifecycle},
-		{"once", config.DataModeOnce, "", abi4.InspectOpaqueStream, PluginOnce},
-		{"stream", config.DataModeStream, "", abi4.InspectOpaqueStream, PluginStream},
-		{"headers", config.DataModeHeaders, "", abi4.InspectRequestHeaders, PluginHeaders},
+		{"lifecycle", "", "", abi4.InspectLifecycle, PluginLifecycle, 0},
+		{"once", config.DataModeOnce, "", abi4.InspectOpaqueStream, PluginOnce, 0},
+		{"stream", config.DataModeStream, "", abi4.InspectOpaqueStream, PluginStream, 0},
+		{"headers", config.DataModeHeaders, "", abi4.InspectRequestHeaders, PluginHeaders, 0},
 		{"request-body", config.DataModeHeaders, config.BodyPolicyRequest,
-			abi4.InspectRequestHeaders | abi4.InspectRequestBody, PluginHeaders},
+			abi4.InspectRequestHeaders | abi4.InspectRequestBody, PluginHeaders, 0},
 		{"response-body", config.DataModeHeaders, config.BodyPolicyResponse,
-			abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHeaders},
+			abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHeaders, 0},
 		{"both-body", config.DataModeHeaders, config.BodyPolicyBoth,
-			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHeaders},
-		{"http", config.DataModeHTTP, "", abi4.InspectRequestHeaders, PluginHTTP},
+			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHeaders, 0},
+		{"http", config.DataModeHTTP, "", abi4.InspectRequestHeaders, PluginHTTP, 0},
 		{"http-request-body", config.DataModeHTTP, config.BodyPolicyRequest,
-			abi4.InspectRequestHeaders | abi4.InspectRequestBody, PluginHTTP},
+			abi4.InspectRequestHeaders | abi4.InspectRequestBody, PluginHTTP, 0},
 		{"http-response-body", config.DataModeHTTP, config.BodyPolicyResponse,
-			abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHTTP},
+			abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHTTP, 0},
 		{"http-both-body", config.DataModeHTTP, config.BodyPolicyBoth,
-			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHTTP},
+			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHTTP, 0},
+		{"http-buffered", config.DataModeHTTP, config.BodyPolicyBoth,
+			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody | abi4.InspectBodyReplace, PluginHTTP, uint64(abi4.CapBodyReplace)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := validated(t, edgeConfig([]string{backend}, func(lc *config.ListenerConfig) {
@@ -198,7 +201,14 @@ func TestV4FeatureMatrix(t *testing.T) {
 				if tc.pipeline == PluginLifecycle {
 					wasm = v4Lifecycle(0)
 				}
+				if tc.caps != 0 {
+					wasm = v4BufferedModule([]byte{0x00, 0x42, 0x00, 0x0b}, 0x47|tc.caps)
+				}
 				lc.Plugin = config.PluginConfig{Wasm: wasm, DataMode: tc.mode, BodyPolicy: tc.body, Timeout: time.Second}
+				if tc.name == "http-buffered" {
+					lc.Plugin.BodyMode = config.BodyModeBuffered
+					lc.Plugin.MaxBufferedBody = 1
+				}
 			}))
 			rt, err := NewChecked(cfg)
 			if err != nil {
@@ -207,6 +217,64 @@ func TestV4FeatureMatrix(t *testing.T) {
 			rl := rt.Load().listeners["edge"]
 			if rl.PluginV4 == nil || rl.Pipeline.Mode != tc.pipeline || rl.PluginV4.Plan() != tc.plan {
 				t.Fatalf("resolved mode=%v plan=%b, want mode=%v plan=%b", rl.Pipeline.Mode, rl.PluginV4.Plan(), tc.pipeline, tc.plan)
+			}
+		})
+	}
+}
+
+// TestResolveBufferedPipeline covers the registry-side fail-fast rules for
+// body_mode buffered, including the default limit and window derivation.
+func TestResolveBufferedPipeline(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*config.PluginConfig)
+		wantErr bool
+	}{
+		{name: "default", mutate: func(pc *config.PluginConfig) {
+			pc.BodyMode = config.BodyModeBuffered
+			pc.BodyPolicy = config.BodyPolicyBoth
+		}},
+		{name: "explicit", mutate: func(pc *config.PluginConfig) {
+			pc.BodyMode = config.BodyModeBuffered
+			pc.BodyPolicy = config.BodyPolicyRequest
+			pc.MaxBufferedBody = 4096
+		}, wantErr: false},
+		{name: "no body", mutate: func(pc *config.PluginConfig) {
+			pc.BodyMode = config.BodyModeBuffered
+		}, wantErr: true},
+		{name: "mutation", mutate: func(pc *config.PluginConfig) {
+			pc.BodyMode = config.BodyModeBuffered
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.MutationPolicy = config.MutationPolicyReplace
+		}, wantErr: true},
+		{name: "unknown", mutate: func(pc *config.PluginConfig) {
+			pc.BodyMode = "whole"
+			pc.BodyPolicy = config.BodyPolicyBoth
+		}, wantErr: true},
+		{name: "max framed", mutate: func(pc *config.PluginConfig) { pc.MaxBufferedBody = 4096 }, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			tc.mutate(&pc)
+			pipeline, opts, err := resolvePluginPlan(pc)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolve accepted %+v (pipeline %+v)", pc, pipeline)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			wantMax := pc.MaxBufferedBody
+			if wantMax == 0 {
+				wantMax = config.DefaultMaxBufferedBody
+			}
+			if !pipeline.Buffered || pipeline.MaxBufferedBody != wantMax {
+				t.Fatalf("pipeline = %+v, want buffered max=%d", pipeline, wantMax)
+			}
+			if opts.InCap == 0 || opts.OutCap == 0 || opts.Plan&abi4.InspectBodyReplace == 0 {
+				t.Fatalf("options = %+v, want buffered windows and plan bit", opts)
 			}
 		})
 	}
@@ -337,6 +405,16 @@ func v4Module(onEvent []byte) []byte {
 const v4FixtureOutPtr = 50000
 
 func v4ModuleCaps(onEvent []byte, caps uint64) []byte {
+	return v4ModuleWindow(onEvent, caps, 4096, 49152, v4FixtureOutPtr, 4096, 1)
+}
+
+// v4BufferedModule exports windows large enough for the buffered test body: a
+// 48 KiB IN window and a 32 KiB OUT window in two memory pages.
+func v4BufferedModule(onEvent []byte, caps uint64) []byte {
+	return v4ModuleWindow(onEvent, caps, 4096, 49152, 65536, 32768, 2)
+}
+
+func v4ModuleWindow(onEvent []byte, caps uint64, inPtr, inLen, outPtr, outLen uint32, pages byte) []byte {
 	types := []byte{
 		0x03,
 		0x60, 0x05, 0x7e, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7e,
@@ -344,7 +422,7 @@ func v4ModuleCaps(onEvent []byte, caps uint64) []byte {
 		0x60, 0x00, 0x01, 0x7e,
 	}
 	funcs := []byte{0x07, 0x00, 0x01, 0x02, 0x01, 0x01, 0x01, 0x01}
-	memory := []byte{0x01, 0x00, 0x01}
+	memory := []byte{0x01, 0x00, pages}
 
 	exports := []byte{0x08}
 	addExport := func(name string, idx uint32) {
@@ -378,11 +456,10 @@ func v4ModuleCaps(onEvent []byte, caps uint64) []byte {
 	code = append(code, v4Entry(onEvent)...)
 	code = append(code, v4Entry(intConst(0x41, 0x0400))...)
 	code = append(code, v4Entry(i64Const(caps))...)
-	code = append(code, v4Entry(intConst(0x41, 4096))...)
-	code = append(code, v4Entry(intConst(0x41, 49152))...)
-	code = append(code, v4Entry(intConst(0x41, v4FixtureOutPtr))...)
-	code = append(code, v4Entry(intConst(0x41, 4096))...)
-
+	code = append(code, v4Entry(intConst(0x41, inPtr))...)
+	code = append(code, v4Entry(intConst(0x41, inLen))...)
+	code = append(code, v4Entry(intConst(0x41, outPtr))...)
+	code = append(code, v4Entry(intConst(0x41, outLen))...)
 	out := make([]byte, 0, len(code)+len(exports)+64)
 	out = append(out, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00)
 	out = append(out, v4Section(0x01, types)...)

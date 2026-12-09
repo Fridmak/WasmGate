@@ -2,8 +2,10 @@ package session
 
 import (
 	"context"
+	"fmt"
 
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/framer"
 )
 
 // dispatchBodyUnit sends one body unit to the guest and refuses anything but an
@@ -27,9 +29,13 @@ func (s *Session) dispatchBodyUnit(ctx context.Context, dir direction, payload [
 	return result, nil
 }
 
-// checkBodyMutation validates a replacement before anything is applied. Both
-// body modes use it, so the policy and length rules have one definition.
+// checkBodyMutation validates a same-length replacement before anything is
+// applied. Both framed paths use it, so the policy and length rules have one
+// definition. A whole-body replacement is not a mutation and is refused here.
 func (s *Session) checkBodyMutation(payloadLen int, result abi4.EventResult) error {
+	if result.BodyReplacePresent || len(result.BodyReplace) != 0 {
+		return errBodyReplacePolicy
+	}
 	if !result.MutationPresent {
 		return nil
 	}
@@ -38,6 +44,25 @@ func (s *Session) checkBodyMutation(payloadLen int, result abi4.EventResult) err
 	}
 	if len(result.Mutation) != payloadLen {
 		return errMutationLength
+	}
+	return nil
+}
+
+// checkBodyReplace validates a whole-body replacement against the buffered
+// policy. The engine already refuses a guest without CapBodyReplace or without
+// the plan bit; this is the message-size gate before anything is forwarded.
+func (s *Session) checkBodyReplace(result abi4.EventResult) error {
+	if result.MutationPresent || len(result.Mutation) != 0 {
+		return errBufferedMutation
+	}
+	if !result.BodyReplacePresent {
+		if len(result.BodyReplace) != 0 {
+			return errBodyReplacePolicy
+		}
+		return nil
+	}
+	if int64(len(result.BodyReplace)) > s.o.MaxBufferedBody {
+		return fmt.Errorf("%w: replacement %d exceeds max_buffered_body %d", framer.ErrTooLarge, len(result.BodyReplace), s.o.MaxBufferedBody)
 	}
 	return nil
 }

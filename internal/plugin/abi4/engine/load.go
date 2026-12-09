@@ -177,7 +177,7 @@ func (e *Engine) instantiate(ctx context.Context) (*instance, error) {
 			return nil, errors.New("abi4: missing on_event")
 		}
 		inst.bufPtr = ptr
-		if caps&(CapStateOut|CapMutation) != 0 {
+		if caps&(CapStateOut|CapMutation|CapBodyReplace) != 0 {
 			outPtrFn := mod.ExportedFunction("wg_out_ptr")
 			outLenFn := mod.ExportedFunction("wg_out_len")
 			if outPtrFn == nil || outLenFn == nil {

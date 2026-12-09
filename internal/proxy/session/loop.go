@@ -154,8 +154,15 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 			head, headReq, framing = h, nextHeadReq, f
 		}
 		first = false
-		if err := writeAll(r.server, head, &r.tx, r.touch); err != nil {
-			return err
+		// A framed request head is written before the exchange is announced,
+		// so a failing response direction cannot close the connection before
+		// the backend sees the request. A buffered head is withheld with the
+		// body and written by relayBody after the body verdict (I2d.1).
+		buffered := s.o.BodyMode == BodyBuffered && s.eng.Plan().Has(abi4.PhaseRequestBody)
+		if !buffered {
+			if err := writeAll(r.server, head, &r.tx, r.touch); err != nil {
+				return err
+			}
 		}
 		ex := &exchange{headReq: headReq, reqDone: make(chan struct{}), respDone: make(chan struct{})}
 		ex.reqLeft.Store(framing.Length)
@@ -168,7 +175,7 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 			// Close reqDone even if relayBody panics: the response goroutine
 			// waits on it to drain an early final response.
 			defer close(ex.reqDone)
-			return s.relayBody(ctx, dirRequest, ex, rd, framing, r.server, *buf, &r.tx, r.touch)
+			return s.relayBody(ctx, dirRequest, ex, head, !buffered, rd, framing, r.server, *buf, &r.tx, r.touch)
 		}()
 		if err != nil {
 			s.metrics.RejectPlugin()
@@ -300,10 +307,7 @@ func (r *run) responseExchange(ctx context.Context, ex *exchange, rd *connReader
 		s.metrics.RejectPlugin()
 		return false, err
 	}
-	if err := writeAll(r.client, head, &r.rx, r.touch); err != nil {
-		return false, err
-	}
-	if err := s.relayBody(ctx, dirResponse, nil, rd, f, r.client, buf, &r.rx, r.touch); err != nil {
+	if err := s.relayBody(ctx, dirResponse, nil, head, false, rd, f, r.client, buf, &r.rx, r.touch); err != nil {
 		s.metrics.RejectPlugin()
 		return false, err
 	}
@@ -386,15 +390,36 @@ func (s *Session) prepareResponse(ctx context.Context, head []byte, headReq bool
 	return f, nil
 }
 
-// relayBody forwards one message body. A unit is written only after its event
-// was allowed (I2b.2); nothing is written from a truncated read. The adapter
-// is the only place that knows the framing (I2b.10).
-func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, rd *connReader, framing framer.Framing, dst io.Writer, buf []byte, total *int64, touch func()) error {
+// relayBody forwards one message head and body. A unit is written only after
+// its event was allowed (I2b.2); nothing is written from a truncated read. The
+// adapter is the only place that knows the framing (I2b.10). headSent reports
+// that the caller already wrote head in its original position.
+//
+// In buffered mode the head is withheld together with the body until the single
+// body event returned its verdict (I2d.1). A deny, a framing error or an
+// oversize body therefore leaves zero bytes of the message at the peer.
+func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, head []byte, headSent bool, rd *connReader, framing framer.Framing, dst io.Writer, buf []byte, total *int64, touch func()) error {
 	phase := phaseFor(dir)
 	inspect := s.eng.Plan().Has(phase)
-	adapter, err := bodyAdapter(inspect, inspect && s.o.Mutation == MutationReplace, rd, framing, s.limits())
+	buffered := inspect && s.o.BodyMode == BodyBuffered
+	adapter, err := s.bodyAdapter(inspect, head, rd, framing)
 	if err != nil {
 		return err
+	}
+	var headOut wholeMessageAdapter
+	if buffered {
+		var ok bool
+		headOut, ok = adapter.(wholeMessageAdapter)
+		if !ok {
+			return errors.New("proxy: buffered body adapter cannot rewrite the head")
+		}
+	}
+	headWritten := headSent
+	if !buffered && !headWritten {
+		if err := writeAll(dst, head, total, touch); err != nil {
+			return err
+		}
+		headWritten = true
 	}
 	unitBuf := buf
 	if inspect && s.o.Mutation == MutationReplace && len(unitBuf) > mutationUnit {
@@ -406,12 +431,15 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, rd
 	for {
 		unit, err := adapter.Next(unitBuf)
 		if err == io.EOF {
+			if !headWritten {
+				return writeAll(dst, headOut.Head(), total, touch)
+			}
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if ex != nil {
+		if ex != nil && !buffered {
 			ex.reqLeft.Add(-int64(len(unit.Wire)))
 		}
 		if inspect {
@@ -420,12 +448,26 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, rd
 				return err
 			}
 			if unit.Flags&abi4.FlagTruncated == 0 {
-				if err := s.checkBodyMutation(len(unit.Payload), result); err != nil {
-					return err
-				}
-				if result.MutationPresent {
-					if err := adapter.Replace(Decision{Mutation: result.Mutation, MutationPresent: true}); err != nil {
+				if buffered {
+					if result.MutationPresent {
+						return errBufferedMutation
+					}
+					if err := s.checkBodyReplace(result); err != nil {
 						return err
+					}
+					if result.BodyReplacePresent {
+						if err := adapter.Replace(Decision{BodyReplace: result.BodyReplace, BodyReplacePresent: true}); err != nil {
+							return err
+						}
+					}
+				} else {
+					if err := s.checkBodyMutation(len(unit.Payload), result); err != nil {
+						return err
+					}
+					if result.MutationPresent {
+						if err := adapter.Replace(Decision{Mutation: result.Mutation, MutationPresent: true}); err != nil {
+							return err
+						}
 					}
 				}
 				if err := s.commitBodyState(dir, result); err != nil {
@@ -437,13 +479,28 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, rd
 			continue
 		}
 		n := adapter.Confirmed()
-		if n > len(unit.Wire) {
+		wire := unit.Wire
+		if headOut != nil {
+			wire = headOut.Body()
+		}
+		if n > len(wire) {
 			return errors.New("proxy: body adapter confirmed more bytes than it produced")
+		}
+		if !headWritten {
+			if err := writeAll(dst, headOut.Head(), total, touch); err != nil {
+				return err
+			}
+			headWritten = true
+		}
+		if ex != nil && buffered {
+			// The adapter consumed the whole declared body before the head was
+			// written, so no client read remains for an early response to abort.
+			ex.reqLeft.Store(0)
 		}
 		if n <= 0 {
 			continue
 		}
-		if err := writeAll(dst, unit.Wire[:n], total, touch); err != nil {
+		if err := writeAll(dst, wire[:n], total, touch); err != nil {
 			return err
 		}
 	}

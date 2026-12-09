@@ -257,6 +257,9 @@ func (a *framedAdapter) Confirmed() int { return len(a.lastWire) }
 
 // Replace copies a same-length replacement into the last unit in place.
 func (a *framedAdapter) Replace(decision Decision) error {
+	if decision.BodyReplacePresent || len(decision.BodyReplace) != 0 {
+		return errBodyReplacePolicy
+	}
 	if !decision.MutationPresent {
 		return nil
 	}

@@ -1,0 +1,10 @@
+{
+  "name": "response-authorization",
+  "phase": "response_body",
+  "body_replace": true,
+  "block": "eyJhdXRob3JpemF0aW9uIjoiQmVhcmVyIHh5eiIsInN0YXR1cyI6Im9rIn0=",
+  "expect": {
+    "verdict": "allow",
+    "body_replace": "eyJhdXRob3JpemF0aW9uIjoiKioqKioqKioqKiIsInN0YXR1cyI6Im9rIn0="
+  }
+}

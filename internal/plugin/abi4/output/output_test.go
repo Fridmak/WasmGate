@@ -29,6 +29,50 @@ func TestOutputRoundTrip(t *testing.T) {
 	}
 }
 
+func TestOutputBodyReplace(t *testing.T) {
+	dst := make([]byte, 256)
+	n, err := WriteOutput(dst, Output{
+		BodyReplace:        []byte("masked-body"),
+		BodyReplacePresent: true,
+		State:              []byte("next-state"),
+		StatePresent:       true,
+	})
+	if err != nil {
+		t.Fatalf("WriteOutput: %v", err)
+	}
+	out, err := ParseOutput(dst[:n])
+	if err != nil {
+		t.Fatalf("ParseOutput: %v", err)
+	}
+	if !out.BodyReplacePresent || !bytes.Equal(out.BodyReplace, []byte("masked-body")) {
+		t.Fatalf("body replace = (%v, %q)", out.BodyReplacePresent, out.BodyReplace)
+	}
+	if out.MutationPresent {
+		t.Fatal("body replacement reported as a mutation")
+	}
+	if !out.StatePresent || !bytes.Equal(out.State, []byte("next-state")) {
+		t.Fatalf("state = (%v, %q)", out.StatePresent, out.State)
+	}
+	if _, err := WriteOutput(dst, Output{BodyReplace: []byte("x"), Mutation: []byte("y")}); !errors.Is(err, errOutputEffects) {
+		t.Fatalf("mutation and replacement accepted: %v", err)
+	}
+}
+
+func TestOutputBodyReplaceEmptyIsPresent(t *testing.T) {
+	dst := make([]byte, 128)
+	n, err := WriteOutput(dst, Output{BodyReplacePresent: true})
+	if err != nil {
+		t.Fatalf("WriteOutput: %v", err)
+	}
+	out, err := ParseOutput(dst[:n])
+	if err != nil {
+		t.Fatalf("ParseOutput: %v", err)
+	}
+	if !out.BodyReplacePresent || len(out.BodyReplace) != 0 {
+		t.Fatalf("empty replacement = %+v", out)
+	}
+}
+
 func TestOutputEmptySectionsAreRepresentable(t *testing.T) {
 	dst := make([]byte, 128)
 	n, err := WriteOutput(dst, Output{StatePresent: true, MutationPresent: true})

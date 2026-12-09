@@ -46,6 +46,7 @@ const (
 	InspectResponseBody    = plan.InspectResponseBody
 	InspectOpaqueStream    = plan.InspectOpaqueStream
 	InspectLifecycle       = plan.InspectLifecycle
+	InspectBodyReplace     = plan.InspectBodyReplace
 
 	CapBlob        = plan.CapBlob
 	CapHeaderIndex = plan.CapHeaderIndex
@@ -58,6 +59,7 @@ const (
 	CapLifecycle   = plan.CapLifecycle
 
 	CapRateCounters = plan.CapRateCounters
+	CapBodyReplace  = plan.CapBodyReplace
 
 	VerdictAllow = plan.VerdictAllow
 	VerdictDeny  = plan.VerdictDeny
@@ -66,6 +68,12 @@ const (
 )
 
 func Write(dst []byte, ev Event) (int, error) { return envelope.Write(dst, ev) }
+
+// BufferedWindow returns the IN and OUT window sizes for a buffered message
+// body of maxBufferedBody bytes.
+func BufferedWindow(maxBufferedBody int64) (inCap, outCap int) {
+	return plan.BufferedWindow(maxBufferedBody)
+}
 
 func Parse(win []byte) (*Parsed, error) { return envelope.Parse(win) }
 
