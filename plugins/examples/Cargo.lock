@@ -55,7 +55,7 @@ dependencies = [
 name = "secret_redact"
 version = "0.1.0"
 dependencies = [
- "wg-common",
+ "wg-sdk",
 ]
 
 [[package]]
@@ -75,3 +75,10 @@ dependencies = [
 [[package]]
 name = "wg-common"
 version = "0.1.0"
+
+[[package]]
+name = "wg-sdk"
+version = "4.0.0"
+dependencies = [
+ "wg-common",
+]
