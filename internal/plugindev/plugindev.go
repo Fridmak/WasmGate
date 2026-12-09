@@ -20,6 +20,7 @@ import (
 	"time"
 
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/redact"
 )
 
 // Fixture phases accepted in Fixture.Phase.
@@ -143,6 +144,11 @@ type Fixture struct {
 	// declaring CapBodyReplace may return OUT section 11. It is valid only for
 	// request_body and response_body phases.
 	BodyReplace bool `json:"body_replace,omitempty"`
+	// Spans enables OUT section 9, so a guest declaring CapSpans may name
+	// fresh body ranges to mask. It adds CapSpans to the required caps and
+	// AllowSpans to the engine policy. It is valid only for request_body and
+	// response_body phases, and it is mutually exclusive with BodyReplace.
+	Spans bool `json:"spans,omitempty"`
 	// Expect, when set, turns the run into a test: a difference is reported as
 	// an error that names every mismatched field.
 	Expect *Expect `json:"expect,omitempty"`
@@ -182,6 +188,8 @@ type Expect struct {
 	Mutation    *[]byte        `json:"mutation,omitempty"`
 	BodyReplace *[]byte        `json:"body_replace,omitempty"`
 	State       *[]byte        `json:"state,omitempty"`
+	// Spans, when set, must match Result.Spans in exact order.
+	Spans *[]Span `json:"spans,omitempty"`
 }
 
 // ExpectVerdict is an expected verdict. JSON accepts "allow", "deny", a
@@ -224,8 +232,9 @@ func (v *ExpectVerdict) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Span describes a mutation span. It is reserved: the current ABI defines no
-// span capability, so Result.Spans is always empty.
+// Span describes one body span record. Start and End are byte offsets in the
+// fresh payload the guest processed, with End exclusive. Spans are available
+// only when Fixture.Spans enables them.
 type Span struct {
 	Start int `json:"start"`
 	End   int `json:"end"`
@@ -241,17 +250,20 @@ type HeaderOp struct {
 
 // Result is one validated guest call. Mutation, BodyReplace and State are nil
 // when the guest omitted them and point to an empty slice when it emitted an
-// explicitly empty section. Elapsed is the guest execution time and the only
+// explicitly empty section. Spans is nil when the guest omitted section 9 or
+// returned no records. Elapsed is the guest execution time and the only
 // non-deterministic field.
 type Result struct {
-	Verdict     abi4.Verdict  `json:"verdict"`
-	Mutation    *[]byte       `json:"mutation,omitempty"`
-	BodyReplace *[]byte       `json:"body_replace,omitempty"`
-	State       *[]byte       `json:"state,omitempty"`
-	Spans       []Span        `json:"spans,omitempty"`
-	HeaderOps   []HeaderOp    `json:"header_ops,omitempty"`
-	Elapsed     time.Duration `json:"elapsed"`
-	Discarded   bool          `json:"discarded"`
+	Verdict     abi4.Verdict `json:"verdict"`
+	Mutation    *[]byte      `json:"mutation,omitempty"`
+	BodyReplace *[]byte      `json:"body_replace,omitempty"`
+	State       *[]byte      `json:"state,omitempty"`
+	// Spans lists OUT section 9 records as fresh-payload byte ranges in guest
+	// order. It stays empty unless Fixture.Spans enables spans.
+	Spans     []Span        `json:"spans,omitempty"`
+	HeaderOps []HeaderOp    `json:"header_ops,omitempty"`
+	Elapsed   time.Duration `json:"elapsed"`
+	Discarded bool          `json:"discarded"`
 }
 
 // Run executes fixture against the module at wasmPath with DefaultLimits.
@@ -289,6 +301,15 @@ func RunWithLimits(ctx context.Context, wasmPath string, fixture Fixture, limits
 		return Result{}, errors.New("plugindev: route_pools must not be negative")
 	}
 	requiredCaps := abi4.Caps(0)
+	if fixture.Spans {
+		if plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) == 0 {
+			return Result{}, errors.New("plugindev: spans requires request_body or response_body")
+		}
+		if fixture.BodyReplace {
+			return Result{}, errors.New("plugindev: spans and body_replace are mutually exclusive")
+		}
+		requiredCaps |= abi4.CapSpans
+	}
 	if len(fixture.Overlap) != 0 {
 		if plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) == 0 {
 			return Result{}, errors.New("plugindev: overlap requires request_body or response_body")
@@ -308,6 +329,7 @@ func RunWithLimits(ctx context.Context, wasmPath string, fixture Fixture, limits
 		RoutePools:     fixture.RoutePools,
 		HeaderIndexCap: limits.HeaderIndexCap,
 		MaxInstances:   limits.MaxInstances,
+		AllowSpans:     fixture.Spans,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("plugindev: load %s: %w", filepath.Base(wasmPath), err)
@@ -444,6 +466,19 @@ func runEvent(ctx context.Context, eng *abi4.Engine, fx Fixture, phase abi4.Phas
 	}
 	if err != nil {
 		return res, err
+	}
+	if result.SpansPresent {
+		parsed, parseErr := redact.ParseSpans(result.Spans)
+		if parseErr != nil {
+			return res, fmt.Errorf("plugindev: spans: %w", parseErr)
+		}
+		if len(parsed) != 0 {
+			spans := make([]Span, len(parsed))
+			for i, sp := range parsed {
+				spans[i] = Span{Start: int(sp.Off), End: int(sp.Off + sp.Len)}
+			}
+			res.Spans = spans
+		}
 	}
 	return res, nil
 }
@@ -664,6 +699,11 @@ func (fx Fixture) check(res Result) error {
 			diffs = append(diffs, diff)
 		}
 	}
+	if fx.Expect.Spans != nil {
+		if diff := compareSpans(*fx.Expect.Spans, res.Spans); diff != "" {
+			diffs = append(diffs, diff)
+		}
+	}
 	if len(diffs) == 0 {
 		return nil
 	}
@@ -691,6 +731,37 @@ func describeBytes(b []byte) string {
 		return fmt.Sprintf(format, len(b), b, b)
 	}
 	return fmt.Sprintf("%d bytes [% x...] %q...", len(b), b[:limit], b[:limit])
+}
+
+// compareSpans compares two span lists in order. It returns a mismatch
+// description that names both lists, or an empty string when they are equal.
+// A nil list and an empty list describe the same result.
+func compareSpans(want, got []Span) string {
+	if len(want) == len(got) {
+		equal := true
+		for i := range want {
+			if want[i] != got[i] {
+				equal = false
+				break
+			}
+		}
+		if equal {
+			return ""
+		}
+	}
+	return fmt.Sprintf("spans: want %s, got %s", describeSpans(want), describeSpans(got))
+}
+
+// describeSpans renders spans as fresh-payload ranges for reports.
+func describeSpans(spans []Span) string {
+	if len(spans) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(spans))
+	for i, sp := range spans {
+		parts[i] = fmt.Sprintf("%d..%d", sp.Start, sp.End)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // VerdictName renders a verdict for reports: allow, deny, route N, or invalid.

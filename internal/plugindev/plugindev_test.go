@@ -178,3 +178,49 @@ func TestRunReportsLoadFailure(t *testing.T) {
 		t.Fatalf("error = %v, want a missing-file cause", err)
 	}
 }
+
+func TestFixtureDecodesSpans(t *testing.T) {
+	const raw = `{"phase":"request_body","block":"aGVsbG8=","spans":true,` +
+		`"expect":{"spans":[{"start":2,"end":5}]}}`
+	var fx plugindev.Fixture
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fx); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	if !fx.Spans {
+		t.Fatal("spans flag was not decoded")
+	}
+	if fx.Expect == nil || fx.Expect.Spans == nil || len(*fx.Expect.Spans) != 1 {
+		t.Fatalf("expect.spans = %v, want one span", fx.Expect)
+	}
+	if got := (*fx.Expect.Spans)[0]; got.Start != 2 || got.End != 5 {
+		t.Fatalf("span = %+v, want start 2 end 5", got)
+	}
+}
+
+func TestRunRejectsSpansWithBodyReplaceBeforeLoad(t *testing.T) {
+	fx := plugindev.Fixture{
+		Phase:       plugindev.PhaseRequestBody,
+		Spans:       true,
+		BodyReplace: true,
+	}
+	_, err := plugindev.Run(context.Background(), "missing-spans.wasm", fx)
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("error = %v, want a mutual-exclusion error", err)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, module was loaded before the fixture check", err)
+	}
+}
+
+func TestRunRejectsSpansOutsideBodyPhases(t *testing.T) {
+	fx := plugindev.Fixture{Phase: plugindev.PhaseRequestHeaders, Spans: true}
+	_, err := plugindev.Run(context.Background(), "missing-spans.wasm", fx)
+	if err == nil || !strings.Contains(err.Error(), "requires request_body or response_body") {
+		t.Fatalf("error = %v, want a spans/phase error", err)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, module was loaded before the fixture check", err)
+	}
+}

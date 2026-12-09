@@ -3,6 +3,7 @@ package redact
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 
 	"wasmgate/internal/proxy/framer"
 )
@@ -14,6 +15,15 @@ const MaskByte byte = '*'
 // ErrSpans reports an invalid span record payload or an invalid fresh payload
 // mapping. ApplySpans returns it without modifying the wire buffer.
 var ErrSpans = errors.New("redact: invalid spans")
+
+// Span is one decoded OUT section 9 record. Off is the byte offset in the
+// fresh payload and Len is the byte length. ParseSpans validates the record
+// structure only; whether [Off, Off+Len) fits a particular body is decided by
+// ApplySpans.
+type Span struct {
+	Off uint32
+	Len uint32
+}
 
 const (
 	// spanRecordSize is the encoded size of one {off u32, len u32} record.
@@ -40,9 +50,9 @@ const (
 //
 // It returns ErrSpans when records is not a sequence of 8-byte records, holds
 // more than 128 records, or contains a record that is empty, longer than 1024
-// bytes, or reaches past the fresh payload; and when fresh contains a
-// negative offset or length, a run outside wire, a payload that does not
-// start at zero or is not contiguous, or wire runs that overlap or go
+// bytes, wraps uint32, or reaches past the fresh payload; and when fresh
+// contains a negative offset or length, a run outside wire, a payload that
+// does not start at zero or is not contiguous, or wire runs that overlap or go
 // backwards.
 //
 // A successful call does not allocate and preserves len(wire).
@@ -50,20 +60,69 @@ func ApplySpans(wire []byte, fresh []framer.WireSpan, records []byte) error {
 	if len(records) == 0 {
 		return nil
 	}
-	if len(records)%spanRecordSize != 0 || len(records)/spanRecordSize > maxSpanRecords {
-		return ErrSpans
-	}
 	freshLen, err := validateFresh(wire, fresh)
 	if err != nil {
 		return err
 	}
-	if err := validateRecords(freshLen, records); err != nil {
+	// The first walk validates every record against the payload without
+	// touching wire, so a late invalid record cannot leave a partial mask.
+	if err := walkSpans(records, func(off, length uint32) error {
+		if uint64(off)+uint64(length) > uint64(freshLen) {
+			return ErrSpans
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
+	return walkSpans(records, func(off, length uint32) error {
+		maskFresh(wire, fresh, int(off), int(off+length))
+		return nil
+	})
+}
+
+// ParseSpans decodes the raw OUT section 9 payload into spans in guest order.
+//
+// It validates the record structure only: the payload size and count bounds, a
+// non-zero length within maxSpanLen, and a range that does not wrap uint32. It
+// does not know the body, so whether a span fits the fresh payload is checked
+// only by ApplySpans. An empty records slice returns nil, nil.
+//
+// It returns ErrSpans when records is not a whole number of 8-byte records,
+// holds more than 128 records, or contains an invalid record. The returned
+// slice is nil on error. ParseSpans allocates; it serves development and
+// conformance tooling, not the data path.
+func ParseSpans(records []byte) ([]Span, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	spans := make([]Span, 0, len(records)/spanRecordSize)
+	if err := walkSpans(records, func(off, length uint32) error {
+		spans = append(spans, Span{Off: off, Len: length})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return spans, nil
+}
+
+// walkSpans checks the record payload structure and calls fn for every record
+// in order. It enforces the whole-record size, count, length and uint32 range
+// rules shared by ApplySpans and ParseSpans; bounds against a concrete fresh
+// payload belong to the caller. fn must not be nil. It returns ErrSpans for an
+// invalid payload and otherwise the first error fn returns.
+func walkSpans(records []byte, fn func(off, length uint32) error) error {
+	if len(records)%spanRecordSize != 0 || len(records)/spanRecordSize > maxSpanRecords {
+		return ErrSpans
+	}
 	for i := 0; i < len(records); i += spanRecordSize {
-		off := int(binary.LittleEndian.Uint32(records[i:]))
-		length := int(binary.LittleEndian.Uint32(records[i+4:]))
-		maskFresh(wire, fresh, off, off+length)
+		off := binary.LittleEndian.Uint32(records[i:])
+		length := binary.LittleEndian.Uint32(records[i+4:])
+		if length == 0 || length > maxSpanLen || uint64(off)+uint64(length) > math.MaxUint32 {
+			return ErrSpans
+		}
+		if err := fn(off, length); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -90,20 +149,6 @@ func validateFresh(wire []byte, fresh []framer.WireSpan) (int, error) {
 		wireEnd = sp.Wire + sp.Len
 	}
 	return payload, nil
-}
-
-// validateRecords checks every record against freshLen. The caller has already
-// verified that records is a whole number of records within the count bound.
-func validateRecords(freshLen int, records []byte) error {
-	limit := uint64(freshLen)
-	for i := 0; i < len(records); i += spanRecordSize {
-		off := uint64(binary.LittleEndian.Uint32(records[i:]))
-		length := uint64(binary.LittleEndian.Uint32(records[i+4:]))
-		if length == 0 || length > maxSpanLen || off+length > limit {
-			return ErrSpans
-		}
-	}
-	return nil
 }
 
 // maskFresh overwrites the wire bytes that carry payload range [off, end). It

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/rand"
 	"testing"
 
@@ -198,6 +199,93 @@ func TestApplySpansDoesNotAllocate(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("ApplySpans allocated %v times per run, want 0", allocs)
 	}
+}
+
+func TestParseSpans(t *testing.T) {
+	tests := []struct {
+		name    string
+		records []byte
+		want    []Span
+	}{
+		{
+			name:    "two records keep their order",
+			records: records([2]uint32{2, 3}, [2]uint32{100, 1}),
+			want:    []Span{{Off: 2, Len: 3}, {Off: 100, Len: 1}},
+		},
+		{
+			name:    "128 records are accepted",
+			records: records(consecutiveRecords(maxSpanRecords)...),
+			want:    consecutiveSpans(maxSpanRecords),
+		},
+		{
+			name:    "range ending at the uint32 maximum",
+			records: records([2]uint32{math.MaxUint32 - 1024, 1024}),
+			want:    []Span{{Off: math.MaxUint32 - 1024, Len: 1024}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseSpans(tt.records)
+			if err != nil {
+				t.Fatalf("ParseSpans: %v", err)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("spans = %v, want %v", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Fatalf("spans[%d] = %+v, want %+v", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestParseSpansEmpty(t *testing.T) {
+	for _, recs := range [][]byte{nil, {}} {
+		spans, err := ParseSpans(recs)
+		if err != nil {
+			t.Fatalf("ParseSpans(%v): %v", recs, err)
+		}
+		if spans != nil {
+			t.Fatalf("spans = %v, want nil", spans)
+		}
+	}
+}
+
+func TestParseSpansErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		records []byte
+	}{
+		{"size not multiple of eight", make([]byte, 7)},
+		{"more than 128 records", records(consecutiveRecords(maxSpanRecords + 1)...)},
+		{"zero length", records([2]uint32{0, 0})},
+		{"length above maximum", records([2]uint32{0, 1025})},
+		{"range overflows uint32", records([2]uint32{math.MaxUint32, 1})},
+		{"maximum length overflows uint32", records([2]uint32{math.MaxUint32 - 1023, 1024})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spans, err := ParseSpans(tt.records)
+			if !errors.Is(err, ErrSpans) {
+				t.Fatalf("err = %v, want ErrSpans", err)
+			}
+			if spans != nil {
+				t.Fatalf("spans = %v, want nil on error", spans)
+			}
+		})
+	}
+}
+
+// consecutiveSpans returns n one-byte spans at consecutive offsets, matching
+// consecutiveRecords.
+func consecutiveSpans(n int) []Span {
+	spans := make([]Span, n)
+	for i := range spans {
+		spans[i] = Span{Off: uint32(i), Len: 1}
+	}
+	return spans
 }
 
 func TestApplySpansProperty(t *testing.T) {
