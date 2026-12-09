@@ -66,6 +66,10 @@ const (
 	// matches the ABI section 7 bound.
 	MaxOverlapBytes = plan.MaxOverlap
 
+	// MaxHoldbackBytes is the hard ceiling of holdback_bytes. It is the kernel
+	// withholding limit for framed identity bodies, not an ABI capability.
+	MaxHoldbackBytes = plan.MaxHoldback
+
 	// MaxInstancesLimit is a configuration sanity ceiling. Each active
 	// instance may reserve max_memory_pages of linear memory, so allowing an
 	// unbounded value would recreate the exhaustion problem this limit exists
@@ -209,6 +213,12 @@ type PluginConfig struct {
 	// boundary. 0 disables it; the maximum is 64. It requires body_policy and
 	// is refused with body_mode buffered.
 	OverlapBytes int `yaml:"overlap_bytes"`
+	// HoldbackBytes withholds this many trailing bytes of every framed identity
+	// unit from the peer until the next unit is read and the guest has decided.
+	// 0 disables it; the range is 0..256. It requires body_policy,
+	// head_policy each, a framed body, and a masking or detection mechanism:
+	// mutation_policy redact or overlap_bytes > 0.
+	HoldbackBytes int `yaml:"holdback_bytes"`
 	// Chunked selects chunked body handling: "reject" (default) or "decode".
 	// decode accepts Transfer-Encoding: chunked and inspects the decoded
 	// payload while forwarding the original wire bytes. http only.
@@ -536,6 +546,32 @@ func (l *ListenerConfig) Validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown plugin.sse %q (want body or events)", l.Plugin.SSE)
+	}
+	if l.Plugin.HoldbackBytes < 0 || l.Plugin.HoldbackBytes > MaxHoldbackBytes {
+		return fmt.Errorf("plugin.holdback_bytes must be between 0 and %d", MaxHoldbackBytes)
+	}
+	if l.Plugin.HoldbackBytes > 0 {
+		// Holdback is a framed identity mechanism: it needs a body to withhold,
+		// one head per message to release the tail, and a guest that can either
+		// mask a match (redact) or at least detect one (overlap).
+		if l.Plugin.BodyPolicy == "" {
+			return errors.New("plugin.holdback_bytes requires plugin.body_policy")
+		}
+		if l.Plugin.HeadPolicy != HeadPolicyEach {
+			return errors.New("plugin.holdback_bytes requires plugin.head_policy each")
+		}
+		if l.Plugin.BodyMode == BodyModeBuffered {
+			return errors.New("plugin.holdback_bytes cannot be combined with plugin.body_mode buffered")
+		}
+		if l.Plugin.Chunked == ChunkedDecode {
+			return errors.New("plugin.holdback_bytes cannot be combined with plugin.chunked decode")
+		}
+		if l.Plugin.SSE == SSEEvents {
+			return errors.New("plugin.holdback_bytes cannot be combined with plugin.sse events")
+		}
+		if l.Plugin.MutationPolicy != MutationPolicyRedact && l.Plugin.OverlapBytes <= 0 {
+			return errors.New("plugin.holdback_bytes requires plugin.mutation_policy redact or plugin.overlap_bytes > 0: holdback without masking or detection has no effect")
+		}
 	}
 	if l.Plugin.MaxHeaderBytes == 0 {
 		l.Plugin.MaxHeaderBytes = DefaultMaxHeaderBytes

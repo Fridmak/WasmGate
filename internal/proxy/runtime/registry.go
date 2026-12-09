@@ -92,6 +92,11 @@ type PluginPipeline struct {
 	// Overlap is the number of already-forwarded body bytes prepended to body
 	// events. It is resolved from overlap_bytes and requires CapOverlap.
 	Overlap int
+	// Holdback is the number of trailing bytes of every framed identity unit
+	// withheld from the peer until the next unit is read and the guest has
+	// decided. It is resolved from holdback_bytes and requires head_policy each
+	// plus a masking or detection mechanism (redact or overlap).
+	Holdback int
 	// HeadPolicy, StateScope and StateModel apply to PluginHTTP only.
 	HeadPolicy session.HeadPolicy
 	StateScope session.StateScope
@@ -246,6 +251,32 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		p.Overlap = pc.OverlapBytes
 		opts.RequiredCaps |= abi4.CapOverlap
 	}
+	if pc.HoldbackBytes < 0 || pc.HoldbackBytes > abi4.MaxHoldback {
+		return p, opts, fmt.Errorf("holdback_bytes must be between 0 and %d", abi4.MaxHoldback)
+	}
+	if pc.HoldbackBytes > 0 {
+		// Holdback needs a framed body, one head per message, and a guest that
+		// can mask (redact) or at least detect (overlap) a match in the tail.
+		if !p.Body {
+			return p, opts, errors.New("holdback_bytes requires body_policy")
+		}
+		if p.HeadPolicy != session.HeadEach {
+			return p, opts, errors.New("holdback_bytes requires head_policy each")
+		}
+		if p.Buffered {
+			return p, opts, errors.New("holdback_bytes cannot be combined with body_mode buffered")
+		}
+		if p.Chunked {
+			return p, opts, errors.New("holdback_bytes cannot be combined with chunked decode")
+		}
+		if p.SSE {
+			return p, opts, errors.New("holdback_bytes cannot be combined with sse events")
+		}
+		if !redact && p.Overlap == 0 {
+			return p, opts, errors.New("holdback_bytes requires mutation_policy redact or overlap_bytes > 0")
+		}
+		p.Holdback = pc.HoldbackBytes
+	}
 	return p, opts, nil
 }
 
@@ -390,6 +421,7 @@ func samePluginConfig(a, b config.PluginConfig) bool {
 		a.BodyMode == b.BodyMode &&
 		a.MaxBufferedBody == b.MaxBufferedBody &&
 		a.OverlapBytes == b.OverlapBytes &&
+		a.HoldbackBytes == b.HoldbackBytes &&
 		a.Chunked == b.Chunked &&
 		a.SSE == b.SSE &&
 		a.HookBudgetPerConn == b.HookBudgetPerConn &&

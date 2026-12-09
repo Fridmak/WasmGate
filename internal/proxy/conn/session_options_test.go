@@ -8,6 +8,24 @@ import (
 	"wasmgate/internal/proxy/session"
 )
 
+// TestSessionOptionsHoldback pins the pipeline-to-session holdback mapping.
+func TestSessionOptionsHoldback(t *testing.T) {
+	for _, hold := range []int{0, 1, session.MaxHoldback} {
+		rl := pruntime.ResolvedListener{
+			Cfg: config.ListenerConfig{Plugin: config.PluginConfig{
+				BodyPolicy:     config.BodyPolicyRequest,
+				HeadPolicy:     config.HeadPolicyEach,
+				MutationPolicy: config.MutationPolicyRedact,
+			}},
+			Pipeline: pruntime.PluginPipeline{Holdback: hold, HeadPolicy: session.HeadEach},
+		}
+		o := sessionOptions(rl)
+		if o.Holdback != hold {
+			t.Fatalf("holdback = %d, want %d", o.Holdback, hold)
+		}
+	}
+}
+
 // TestSessionOptionsMutation pins the config-to-session mutation mapping. The
 // body policy is present in every case because both replace and redact require
 // it.

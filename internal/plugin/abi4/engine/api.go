@@ -77,6 +77,7 @@ const (
 
 	MaxStateSlot = state.MaxStateSlot
 	MaxOverlap   = plan.MaxOverlap
+	MaxHoldback  = plan.MaxHoldback
 )
 
 // Write encodes ev into dst in the IN envelope layout and returns its size.

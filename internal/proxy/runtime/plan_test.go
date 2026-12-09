@@ -285,6 +285,113 @@ func TestResolveOverlapPipeline(t *testing.T) {
 	}
 }
 
+// TestResolveHoldbackPipeline covers the registry-side mapping and fail-fast
+// rules for holdback_bytes, including a programmatic config without Validate.
+// Holdback reuses the CapSpans or CapOverlap requirement of its mechanism and
+// adds no capability of its own.
+func TestResolveHoldbackPipeline(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*config.PluginConfig)
+		want    int
+		spans   bool
+		overlap bool
+		wantErr bool
+	}{
+		{name: "redact", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.MutationPolicy = config.MutationPolicyRedact
+			pc.HoldbackBytes = 32
+		}, want: 32, spans: true},
+		{name: "overlap", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.OverlapBytes = 16
+			pc.HoldbackBytes = 8
+		}, want: 8, overlap: true},
+		{name: "disabled", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.MutationPolicy = config.MutationPolicyRedact
+		}, spans: true},
+		{name: "no body", mutate: func(pc *config.PluginConfig) {
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.HoldbackBytes = 4
+		}, wantErr: true},
+		{name: "head first", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.MutationPolicy = config.MutationPolicyRedact
+			pc.HoldbackBytes = 4
+		}, wantErr: true},
+		{name: "buffered", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.MutationPolicy = config.MutationPolicyRedact
+			pc.BodyMode = config.BodyModeBuffered
+			pc.HoldbackBytes = 4
+		}, wantErr: true},
+		{name: "chunked", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.MutationPolicy = config.MutationPolicyRedact
+			pc.Chunked = config.ChunkedDecode
+			pc.HoldbackBytes = 4
+		}, wantErr: true},
+		{name: "sse events", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyRequest
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.OverlapBytes = 16
+			pc.SSE = config.SSEEvents
+			pc.HoldbackBytes = 4
+		}, wantErr: true},
+		{name: "no mechanism", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.HoldbackBytes = 4
+		}, wantErr: true},
+		{name: "negative", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.MutationPolicy = config.MutationPolicyRedact
+			pc.HoldbackBytes = -1
+		}, wantErr: true},
+		{name: "above maximum", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.MutationPolicy = config.MutationPolicyRedact
+			pc.HoldbackBytes = abi4.MaxHoldback + 1
+		}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			tc.mutate(&pc)
+			pipeline, opts, err := resolvePluginPlan(pc)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolve accepted %+v (pipeline %+v)", pc, pipeline)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if pipeline.Holdback != tc.want {
+				t.Fatalf("pipeline holdback = %d, want %d", pipeline.Holdback, tc.want)
+			}
+			if opts.AllowSpans != tc.spans {
+				t.Fatalf("AllowSpans = %v, want %v", opts.AllowSpans, tc.spans)
+			}
+			if got := opts.RequiredCaps.Has(abi4.CapSpans); got != tc.spans {
+				t.Fatalf("required CapSpans = %v, want %v (caps %#x)", got, tc.spans, opts.RequiredCaps)
+			}
+			if got := opts.RequiredCaps.Has(abi4.CapOverlap); got != tc.overlap {
+				t.Fatalf("required CapOverlap = %v, want %v (caps %#x)", got, tc.overlap, opts.RequiredCaps)
+			}
+		})
+	}
+}
+
 // TestResolveBufferedPipeline covers the registry-side fail-fast rules for
 // body_mode buffered, including the default limit and window derivation.
 func TestResolveBufferedPipeline(t *testing.T) {

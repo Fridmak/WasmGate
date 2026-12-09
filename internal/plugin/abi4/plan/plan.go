@@ -8,6 +8,13 @@ import (
 	"fmt"
 )
 
+// MaxHoldback is the kernel ceiling of holdback_bytes: the number of trailing
+// framed body bytes the kernel withholds from the peer until the next unit is
+// read and the guest has decided. It is a kernel buffering limit, not an ABI
+// capability: the guest sees the withheld bytes prepended to the next unit and
+// never a separate holdback section.
+const MaxHoldback = 256
+
 // Phase identifies the HTTP or opaque pipeline stage carried by one on_event call.
 type Phase uint32
 

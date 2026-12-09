@@ -24,7 +24,7 @@ var (
 // MaxHoldback is the kernel ceiling of holdback_bytes: the number of trailing
 // unit bytes a framed adapter withholds from the peer until the next unit is
 // read and the guest has decided. Configuration validates against it.
-const MaxHoldback = 256
+const MaxHoldback = abi4.MaxHoldback
 
 var (
 	headerTerminator = []byte("\r\n\r\n")
