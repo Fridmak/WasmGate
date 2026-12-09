@@ -81,6 +81,11 @@ func (s *Session) inspectFirstUnit(ctx context.Context, dir direction, u framer.
 	if err := s.checkBodyMutation(len(u.Payload), result); err != nil {
 		return err
 	}
+	var fresh [1]framer.WireSpan
+	fresh[0] = framer.WireSpan{Wire: 0, Payload: 0, Len: len(u.Payload)}
+	if err := s.applyBodySpans(u.Wire, fresh[:], result); err != nil {
+		return err
+	}
 	if err := s.commitBodyState(dir, result); err != nil {
 		return err
 	}

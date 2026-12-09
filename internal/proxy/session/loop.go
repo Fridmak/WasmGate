@@ -491,6 +491,9 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, he
 						}
 					}
 				}
+				if err := s.applyBodySpans(unit.Wire, adapter.FreshMapping(), result); err != nil {
+					return err
+				}
 				if err := s.commitBodyState(dir, result); err != nil {
 					return err
 				}

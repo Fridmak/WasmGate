@@ -68,14 +68,18 @@ const (
 	BodyBoth
 )
 
-// MutationMode selects whether body events may replace payload bytes.
+// MutationMode selects whether body events may change payload bytes.
 type MutationMode uint8
 
 const (
-	// MutationNone refuses every body replacement.
+	// MutationNone refuses every body effect.
 	MutationNone MutationMode = iota
 	// MutationReplace allows same-length replacements.
 	MutationReplace
+	// MutationRedact allows span records that mask fresh payload bytes in
+	// place. It never accepts replacement bytes, so the wire length and every
+	// byte outside the named spans are preserved.
+	MutationRedact
 )
 
 // BodyMode selects how an inspected message body is framed and delivered.
@@ -104,7 +108,10 @@ type Options struct {
 	StateModel StateModel
 	// Body selects the inspected body directions.
 	Body BodyPolicy
-	// Mutation selects whether allowed body events may replace bytes.
+	// Mutation selects whether allowed body events may replace payload bytes
+	// or mask fresh bytes in place. MutationRedact requires a body policy and
+	// is refused with SSE event inspection: span records cover fresh body
+	// payload, not event units.
 	Mutation MutationMode
 	// BodyMode selects framed streaming or whole-message buffering.
 	BodyMode BodyMode
@@ -251,6 +258,12 @@ type BodyAdapter interface {
 	// non-EOF error means no further unit can be produced. The unit aliases
 	// dst and is invalid after the next call.
 	Next(dst []byte) (Unit, error)
+	// FreshMapping returns the mapping of the last unit's payload to its wire
+	// bytes. It covers Unit.Payload exactly once in payload order, while its
+	// wire runs may be separated by framing bytes that are not payload. The
+	// mapping is valid until the next Next call. An adapter for an uninspected
+	// direction returns nil.
+	FreshMapping() []framer.WireSpan
 	// Confirmed reports how many prefix bytes of the last unit may be
 	// forwarded. It is zero when the adapter is still withholding bytes.
 	Confirmed() int
@@ -270,6 +283,8 @@ var (
 	errChunkedBuffer  = errors.New("proxy: chunked decoding cannot be combined with body_mode buffered")
 	errOverlapPolicy  = errors.New("proxy: overlap requires a body policy")
 	errOverlapBuffer  = errors.New("proxy: overlap cannot be combined with body_mode buffered")
+	errSpansPolicy    = errors.New("proxy: body spans require mutation_policy redact")
+	errSpansSSE       = errors.New("proxy: body spans cannot be combined with sse events")
 )
 
 // Session is one HTTP/1 connection under inspection. It is created before the
@@ -323,10 +338,10 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 	if o.Body > BodyBoth {
 		return nil, fmt.Errorf("proxy: invalid body policy %d", o.Body)
 	}
-	if o.Mutation != MutationNone && o.Mutation != MutationReplace {
+	if o.Mutation != MutationNone && o.Mutation != MutationReplace && o.Mutation != MutationRedact {
 		return nil, fmt.Errorf("proxy: invalid mutation mode %d", o.Mutation)
 	}
-	if o.Mutation == MutationReplace && o.Body == BodyNone {
+	if o.Mutation != MutationNone && o.Body == BodyNone {
 		return nil, errors.New("proxy: body mutation requires a body policy")
 	}
 	if o.BodyMode != BodyFramed && o.BodyMode != BodyBuffered {
@@ -346,6 +361,9 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 	}
 	if o.SSE && o.Mutation == MutationReplace {
 		return nil, errSSEMutation
+	}
+	if o.SSE && o.Mutation == MutationRedact {
+		return nil, errSpansSSE
 	}
 	if o.Chunked && o.BodyMode == BodyBuffered {
 		return nil, errChunkedBuffer

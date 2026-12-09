@@ -39,6 +39,7 @@ type bufferedAdapter struct {
 	clEnd   int
 	body    []byte
 	wire    []byte
+	mapping [1]framer.WireSpan
 	started bool
 	done    bool
 	pending error
@@ -107,6 +108,17 @@ func (a *bufferedAdapter) Next([]byte) (Unit, error) {
 // Confirmed reports the whole replacement body (or the original body when the
 // guest did not replace it). It is valid after the single unit was produced.
 func (a *bufferedAdapter) Confirmed() int { return len(a.wire) }
+
+// FreshMapping returns the identity mapping of the current body: a buffered
+// unit has no framing bytes inside its wire. It is valid after the single unit
+// was produced and follows the body length of an applied replacement.
+func (a *bufferedAdapter) FreshMapping() []framer.WireSpan {
+	if len(a.wire) == 0 {
+		return nil
+	}
+	a.mapping[0] = framer.WireSpan{Wire: 0, Payload: 0, Len: len(a.wire)}
+	return a.mapping[:1]
+}
 
 // Body returns the current body bytes after an applied replacement.
 func (a *bufferedAdapter) Body() []byte { return a.wire }

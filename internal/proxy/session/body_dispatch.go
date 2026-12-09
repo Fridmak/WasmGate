@@ -6,6 +6,7 @@ import (
 
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/proxy/framer"
+	"wasmgate/internal/proxy/redact"
 )
 
 // dispatchBodyUnit sends one body unit to the guest and refuses anything but an
@@ -54,7 +55,8 @@ func isBodyPhase(phase abi4.Phase) bool {
 
 // checkBodyMutation validates a same-length replacement before anything is
 // applied. Both framed paths use it, so the policy and length rules have one
-// definition. A whole-body replacement is not a mutation and is refused here.
+// definition. A whole-body replacement is not a mutation and is refused here;
+// MutationRedact refuses every replacement because spans are its only effect.
 func (s *Session) checkBodyMutation(payloadLen int, result abi4.EventResult) error {
 	if result.BodyReplacePresent || len(result.BodyReplace) != 0 {
 		return errBodyReplacePolicy
@@ -74,7 +76,18 @@ func (s *Session) checkBodyMutation(payloadLen int, result abi4.EventResult) err
 // checkBodyReplace validates a whole-body replacement against the buffered
 // policy. The engine already refuses a guest without CapBodyReplace or without
 // the plan bit; this is the message-size gate before anything is forwarded.
+// MutationRedact refuses a replacement body and a same-length mutation: it
+// only allows span records, whose length-preserving mask needs no head rewrite.
 func (s *Session) checkBodyReplace(result abi4.EventResult) error {
+	if s.o.Mutation == MutationRedact {
+		if result.BodyReplacePresent || len(result.BodyReplace) != 0 {
+			return errBodyReplacePolicy
+		}
+		if result.MutationPresent || len(result.Mutation) != 0 {
+			return errBufferedMutation
+		}
+		return nil
+	}
 	if result.MutationPresent || len(result.Mutation) != 0 {
 		return errBufferedMutation
 	}
@@ -97,4 +110,22 @@ func (s *Session) commitBodyState(dir direction, result abi4.EventResult) error 
 		return nil
 	}
 	return s.states.commit(dir, result.State)
+}
+
+// applyBodySpans masks the fresh payload ranges named by the span records of
+// one allowed body event. fresh maps the unit payload to its wire bytes and
+// must cover the payload exactly once; a result without span records is a
+// no-op in every mutation mode. Span records in any mode other than
+// MutationRedact are refused before the first write.
+//
+// It returns redact.ErrSpans when a record or the fresh mapping is invalid;
+// the caller must then close without forwarding the unit.
+func (s *Session) applyBodySpans(wire []byte, fresh []framer.WireSpan, result abi4.EventResult) error {
+	if !result.SpansPresent && len(result.Spans) == 0 {
+		return nil
+	}
+	if s.o.Mutation != MutationRedact {
+		return errSpansPolicy
+	}
+	return redact.ApplySpans(wire, fresh, result.Spans)
 }

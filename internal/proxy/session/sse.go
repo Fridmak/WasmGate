@@ -149,6 +149,10 @@ func (a *sseAdapter) finishOrEOF() (Unit, error) {
 // Confirmed reports the whole event wire: SSE framing has no withheld tail.
 func (a *sseAdapter) Confirmed() int { return len(a.last.Wire) }
 
+// FreshMapping returns the payload-to-wire mapping of the last event. An event
+// without payload bytes returns nil.
+func (a *sseAdapter) FreshMapping() []framer.WireSpan { return a.spans }
+
 // Replace copies a same-length replacement into the event wire through the
 // payload mapping. A whole-body replacement is not an SSE mechanism.
 func (a *sseAdapter) Replace(decision Decision) error {

@@ -201,6 +201,7 @@ type framedAdapter struct {
 	mutate   bool
 	lastWire []byte
 	lastPay  []byte
+	mapping  [1]framer.WireSpan
 	pending  error
 }
 
@@ -272,6 +273,16 @@ func (a *framedAdapter) Next(dst []byte) (Unit, error) {
 // Confirmed reports the whole unit: identity framing has no withheld tail.
 func (a *framedAdapter) Confirmed() int { return len(a.lastWire) }
 
+// FreshMapping returns the identity mapping of the last payload: a framed unit
+// carries its payload at wire offset zero with no framing bytes around it.
+func (a *framedAdapter) FreshMapping() []framer.WireSpan {
+	if len(a.lastPay) == 0 {
+		return nil
+	}
+	a.mapping[0] = framer.WireSpan{Wire: 0, Payload: 0, Len: len(a.lastPay)}
+	return a.mapping[:1]
+}
+
 // Replace copies a same-length replacement into the last unit in place.
 func (a *framedAdapter) Replace(decision Decision) error {
 	if decision.BodyReplacePresent || len(decision.BodyReplace) != 0 {
@@ -340,6 +351,9 @@ func (a *headOnlyAdapter) Next(dst []byte) (Unit, error) {
 
 // Confirmed reports the whole chunk.
 func (a *headOnlyAdapter) Confirmed() int { return a.last }
+
+// FreshMapping returns nil: an uninspected direction has no payload mapping.
+func (a *headOnlyAdapter) FreshMapping() []framer.WireSpan { return nil }
 
 // Replace refuses a replacement: an uninspected direction has no payload
 // contract to apply it to.

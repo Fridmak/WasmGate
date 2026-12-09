@@ -13,6 +13,7 @@ type chunkedAdapter struct {
 	dec     *framer.ChunkedDecoder
 	mutate  bool
 	last    framer.Piece
+	mapping [1]framer.WireSpan
 	pending error
 }
 
@@ -43,6 +44,16 @@ func (a *chunkedAdapter) Next(dst []byte) (Unit, error) {
 
 // Confirmed reports the whole piece: chunked framing has no withheld tail.
 func (a *chunkedAdapter) Confirmed() int { return len(a.last.Wire) }
+
+// FreshMapping maps the decoded payload inside the last wire piece. The wire
+// run starts after the chunk-size line, so masking never touches framing bytes.
+func (a *chunkedAdapter) FreshMapping() []framer.WireSpan {
+	if a.last.PayloadLen == 0 {
+		return nil
+	}
+	a.mapping[0] = framer.WireSpan{Wire: a.last.PayloadOff, Payload: 0, Len: a.last.PayloadLen}
+	return a.mapping[:1]
+}
 
 // PayloadOffset reports where the last payload starts inside the last wire
 // piece. It exists for the mapping property test.
