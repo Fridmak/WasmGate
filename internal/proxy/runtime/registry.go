@@ -78,6 +78,10 @@ type PluginPipeline struct {
 	// limit (the config default is applied here as well).
 	Buffered        bool
 	MaxBufferedBody int64
+	// Chunked accepts Transfer-Encoding: chunked and inspects the decoded
+	// payload. SSE dispatches phase 6 for text/event-stream responses.
+	Chunked bool
+	SSE     bool
 	// HeadPolicy, StateScope and StateModel apply to PluginHTTP only.
 	HeadPolicy session.HeadPolicy
 	StateScope session.StateScope
@@ -113,6 +117,32 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 	case len(pc.RoutePools) != 0:
 		return p, opts, errors.New("route_pools requires data_mode once, headers or http with head_policy first")
 	}
+	switch pc.Chunked {
+	case "", config.ChunkedReject:
+	case config.ChunkedDecode:
+		if p.Mode != PluginHTTP {
+			return p, opts, errors.New("chunked decode requires data_mode http")
+		}
+		p.Chunked = true
+	default:
+		return p, opts, fmt.Errorf("unsupported chunked %q", pc.Chunked)
+	}
+	switch pc.SSE {
+	case "", config.SSEBody:
+	case config.SSEEvents:
+		if p.Mode != PluginHTTP {
+			return p, opts, errors.New("sse events requires data_mode http")
+		}
+		if pc.BodyMode == config.BodyModeBuffered {
+			return p, opts, errors.New("sse events cannot be combined with body_mode buffered")
+		}
+		if pc.MutationPolicy == config.MutationPolicyReplace {
+			return p, opts, errors.New("sse events cannot be combined with mutation_policy replace")
+		}
+		p.SSE = true
+	default:
+		return p, opts, fmt.Errorf("unsupported sse %q", pc.SSE)
+	}
 	if pc.BodyPolicy != "" && p.Mode != PluginHeaders && p.Mode != PluginHTTP {
 		return p, opts, errors.New("body_policy requires data_mode headers or http")
 	}
@@ -126,6 +156,13 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		opts.Plan |= abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody
 	default:
 		return p, opts, fmt.Errorf("unsupported body_policy %q", pc.BodyPolicy)
+	}
+	if p.SSE {
+		// Phase 6 replaces the response-body phase: one event is one unit and
+		// the response headers are always inspected to detect the media type.
+		opts.Plan &^= abi4.InspectResponseBody
+		opts.Plan |= abi4.InspectResponseHeaders | abi4.InspectSSEEvents
+		opts.RequiredCaps |= abi4.CapSSEEvents
 	}
 	p.Body = opts.Plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) != 0
 	switch pc.MutationPolicy {
@@ -150,6 +187,12 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		}
 		if p.ReplaceBody {
 			return p, opts, errors.New("body_mode buffered cannot be combined with mutation_policy replace")
+		}
+		if p.Chunked {
+			return p, opts, errors.New("body_mode buffered cannot be combined with chunked decode")
+		}
+		if p.SSE {
+			return p, opts, errors.New("body_mode buffered cannot be combined with sse events")
 		}
 		if pc.MaxBufferedBody < 0 {
 			return p, opts, errors.New("max_buffered_body cannot be negative")
@@ -308,6 +351,8 @@ func samePluginConfig(a, b config.PluginConfig) bool {
 		a.StateModel == b.StateModel &&
 		a.BodyMode == b.BodyMode &&
 		a.MaxBufferedBody == b.MaxBufferedBody &&
+		a.Chunked == b.Chunked &&
+		a.SSE == b.SSE &&
 		a.HookBudgetPerConn == b.HookBudgetPerConn &&
 		a.HookBudgetPerSecond == b.HookBudgetPerSecond &&
 		slices.Equal(a.RoutePools, b.RoutePools) &&

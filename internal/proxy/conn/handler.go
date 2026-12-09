@@ -464,6 +464,8 @@ func sessionOptions(rl pruntime.ResolvedListener) session.Options {
 		StateModel:     rl.Pipeline.StateModel,
 		Body:           session.BodyNone,
 		Mutation:       session.MutationNone,
+		Chunked:        rl.Pipeline.Chunked,
+		SSE:            rl.Pipeline.SSE,
 		MaxHeader:      pc.MaxHeaderBytes,
 		MaxBody:        pc.MaxBodyBytes,
 		InspectTimeout: pc.InspectTimeout,

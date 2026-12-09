@@ -115,8 +115,9 @@ plugin:
   304. A length on HEAD or 304 describes a representation, not body bytes.
   `max_body_bytes` (default 1 MiB) bounds the declared length in both
   directions and is checked before any body bytes are read. HTTP/1 upgrades,
-  CONNECT, `Expect`, informational responses, `Transfer-Encoding` (including
-  chunked), close-delimited bodies, and ambiguous lengths are not supported.
+  CONNECT, `Expect`, informational responses, close-delimited bodies, and
+  ambiguous lengths are not supported. `Transfer-Encoding: chunked` is
+  supported only with `chunked: decode`.
 - Response heads are held until validated and, if selected, inspected. A
   split response head has its own `inspect_timeout` measured from its first
   byte; set a listener `idle_timeout` to also bound a silent peer. Reads
@@ -144,6 +145,53 @@ plugin:
   state of one connection is never readable by another; this is an invariant,
   not a warning. Do not use persisted Wasm globals as session state in
   `envelope` mode: pooled instances are reused across connections.
+
+## Chunked bodies and SSE events
+
+`data_mode: http` accepts `Transfer-Encoding: chunked` only when the listener
+sets `chunked: decode`; the default `reject` keeps the pre-P3 refusal.
+`chunked: decode` decodes each chunk for inspection and forwards the original
+wire bytes: chunk-size lines, CRLF and the terminating chunk are not rewritten,
+so a same-length replacement touches only payload bytes. A chunked body ends
+with a zero-length `Last` event carrying the terminating chunk. The grammar is
+strict: chunk extensions, trailers, a bare LF, more than 16 hex digits and a
+decoded body above `max_body_bytes` are framing errors, and so is
+`Transfer-Encoding` together with `Content-Length` in either direction.
+
+```yaml
+plugin:
+  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  data_mode: http
+  head_policy: each
+  chunked: decode           # reject (default) | decode
+  body_policy: both
+  hook_budget_per_conn: 250ms
+```
+
+`sse: events` makes a `text/event-stream` response event-aligned: one complete
+event, ending with an empty line, is one phase 6 event and requires a guest
+declaring `CapSSEEvents`. The proxy forwards event N as soon as its empty line
+arrives; it does not wait for event N+1. An event above the unit bound (32 KiB)
+is a framing error and an event is never split. An event may span several
+chunks and is reassembled before dispatch.
+
+```yaml
+plugin:
+  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  data_mode: http
+  head_policy: each
+  sse: events               # body (default) | events
+  hook_budget_per_conn: 250ms
+```
+
+`sse: events` requires `data_mode: http`, excludes `body_mode: buffered` and
+`mutation_policy: replace`, and can be combined with `chunked: decode`; the
+event adapter decodes a chunked SSE body even when `chunked` is `reject`. A
+chunked SSE stream ends with a zero-length `Last` event carrying the terminating
+chunk; a `Content-Length` stream marks its final event `Last`. An incomplete
+trailing event is forwarded but not dispatched. A listener with
+`chunked: decode` or `sse: events` always runs the per-message session loop,
+even with `head_policy: first`.
 
 ## Buffered whole-message bodies
 
@@ -175,11 +223,9 @@ plugin:
   only supported framing in this mode; `Transfer-Encoding` is refused before
   the body is read.
 - A listener has exactly one body mechanism. `buffered` cannot be combined
-  with `overlap_bytes > 0`, `holdback_bytes > 0`, `chunked: decode`,
-  `sse: events` or `mutation_policy: replace`. The first four keys are not
-  part of this release, so they cannot be configured at all;
-  `mutation_policy: replace` is refused when `buffered` is selected.
-  `max_buffered_body` is accepted only with `buffered`.
+  with `chunked: decode`, `sse: events` or `mutation_policy: replace`.
+  `overlap_bytes` and `holdback_bytes` are not part of this release and cannot
+  be configured. `max_buffered_body` is accepted only with `buffered`.
 - Memory is bounded per direction by `max_buffered_body` plus one replacement
   buffer. The IN window is the larger of 40 KiB (the framed header minimum) and
   `max_buffered_body + 4224`; the OUT window is `max_buffered_body + 4224`. The
@@ -228,7 +274,7 @@ A fixture names the phase and carries the event block as base64:
 ```
 
 `phase` is required and is one of `lifecycle`, `request_headers`,
-`request_body`, `response_headers`, `response_body` or `opaque`. `flags`,
+`request_body`, `response_headers`, `response_body`, `sse_event` or `opaque`. `flags`,
 `state`, `conn` and `counters` are optional. A `request_body` or
 `response_body` fixture that exercises whole-body replacement sets
 `"body_replace": true`; the runner then adds the `InspectBodyReplace` plan bit

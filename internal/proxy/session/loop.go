@@ -23,7 +23,7 @@ import (
 // waits on reqDone only to drain an early final response (I2b.6).
 type exchange struct {
 	headReq  bool
-	reqLeft  atomic.Int64 // declared body bytes not yet handed to a unit
+	reqLeft  atomic.Int64 // declared body bytes not yet handed to a unit; -1 = open chunked body
 	reqDone  chan struct{}
 	respDone chan struct{}
 	// early is set by the response goroutine when the final response arrived
@@ -31,6 +31,10 @@ type exchange struct {
 	// must not read the next head.
 	early atomic.Bool
 }
+
+// reqOpen marks a chunked request body whose length is not declared. The
+// response direction treats it as unfinished until the chunked relay ends.
+const reqOpen = int64(-1)
 
 // run holds the per-invocation state of one Session. Session itself carries
 // the policy and the prepared first request, so Run does not mutate it except
@@ -165,7 +169,11 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 			}
 		}
 		ex := &exchange{headReq: headReq, reqDone: make(chan struct{}), respDone: make(chan struct{})}
-		ex.reqLeft.Store(framing.Length)
+		if framing.Kind == framer.Chunked {
+			ex.reqLeft.Store(reqOpen)
+		} else {
+			ex.reqLeft.Store(framing.Length)
+		}
 		select {
 		case exCh <- ex:
 		case <-ctx.Done():
@@ -311,7 +319,7 @@ func (r *run) responseExchange(ctx context.Context, ex *exchange, rd *connReader
 		s.metrics.RejectPlugin()
 		return false, err
 	}
-	if ex.reqLeft.Load() > 0 {
+	if ex.reqLeft.Load() != 0 {
 		return true, nil
 	}
 	close(ex.respDone)
@@ -357,7 +365,7 @@ func (r *run) responseExchangeFirst(ctx context.Context, ex *exchange, rd *connR
 			return false, err
 		}
 	}
-	if ex.reqLeft.Load() > 0 {
+	if ex.reqLeft.Load() != 0 {
 		return true, nil
 	}
 	close(ex.respDone)
@@ -400,11 +408,23 @@ func (s *Session) prepareResponse(ctx context.Context, head []byte, headReq bool
 // oversize body therefore leaves zero bytes of the message at the peer.
 func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, head []byte, headSent bool, rd *connReader, framing framer.Framing, dst io.Writer, buf []byte, total *int64, touch func()) error {
 	phase := phaseFor(dir)
+	if framing.Kind == framer.SSE {
+		phase = abi4.PhaseSSEEvent
+	}
 	inspect := s.eng.Plan().Has(phase)
 	buffered := inspect && s.o.BodyMode == BodyBuffered
 	adapter, err := s.bodyAdapter(inspect, head, rd, framing)
 	if err != nil {
 		return err
+	}
+	if closer, ok := adapter.(interface{ Close() }); ok {
+		defer closer.Close()
+	}
+	if ex != nil && framing.Kind == framer.Chunked {
+		// A chunked request body has no declared length. The exchange is open
+		// until the chunked relay ends, so an early final response still
+		// aborts the upload.
+		defer ex.reqLeft.Store(0)
 	}
 	var headOut wholeMessageAdapter
 	if buffered {
@@ -439,11 +459,11 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, he
 		if err != nil {
 			return err
 		}
-		if ex != nil && !buffered {
+		if ex != nil && !buffered && framing.Kind != framer.Chunked {
 			ex.reqLeft.Add(-int64(len(unit.Wire)))
 		}
 		if inspect {
-			result, err := s.dispatchBodyUnit(ctx, dir, unit.Payload, unit.Flags)
+			result, err := s.dispatchBodyUnit(ctx, phase, dir, unit.Payload, unit.Flags)
 			if err != nil {
 				return err
 			}
@@ -517,7 +537,7 @@ const earlyDrainGrace = time.Second
 // request goroutine does not read the next head, and waits (bounded) for the
 // body relay to finish. It is a no-op when the body is already complete.
 func (r *run) abortUpload(ex *exchange) {
-	if ex == nil || ex.reqLeft.Load() <= 0 {
+	if ex == nil || ex.reqLeft.Load() == 0 {
 		return
 	}
 	ex.early.Store(true)

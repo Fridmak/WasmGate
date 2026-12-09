@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("7\r\n0")
+uint32(1048472)
+byte('\x02')

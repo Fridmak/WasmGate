@@ -116,6 +116,15 @@ const (
 	ALPNH2 = "h2"
 	// ALPNHTTP1 is the HTTP/1.1 application protocol identifier.
 	ALPNHTTP1 = "http/1.1"
+	// ChunkedReject refuses Transfer-Encoding: chunked (the default).
+	ChunkedReject = "reject"
+	// ChunkedDecode accepts chunked bodies and inspects their decoded payload.
+	ChunkedDecode = "decode"
+	// SSEBody treats a text/event-stream body as ordinary body bytes (the
+	// default).
+	SSEBody = "body"
+	// SSEEvents dispatches one phase-6 event per text/event-stream event.
+	SSEEvents = "events"
 )
 
 // ListenerConfig describes a single front-facing TCP listener.
@@ -188,6 +197,15 @@ type PluginConfig struct {
 	// MaxBufferedBody bounds one whole buffered message body in bytes. It is
 	// valid only with body_mode buffered and defaults to 32 KiB.
 	MaxBufferedBody int64 `yaml:"max_buffered_body"`
+	// Chunked selects chunked body handling: "reject" (default) or "decode".
+	// decode accepts Transfer-Encoding: chunked and inspects the decoded
+	// payload while forwarding the original wire bytes. http only.
+	Chunked string `yaml:"chunked"`
+	// SSE selects text/event-stream handling: "body" (default) or "events".
+	// events dispatches one phase 6 event per event and requires a guest with
+	// CapSSEEvents. http only; excludes body_mode buffered and
+	// mutation_policy replace.
+	SSE string `yaml:"sse"`
 	// HookBudgetPerConn bounds the total guest execution time of all hook
 	// calls on one connection. It is required and must be positive for every
 	// listener with a plugin; there is no default.
@@ -433,14 +451,19 @@ func (l *ListenerConfig) Validate() error {
 		}
 	} else {
 		// One body mechanism per listener: buffered replaces framed streaming,
-		// overlap detection, holdback and SSE events. The other keys are not
-		// part of this release's schema, so they cannot be combined at all;
-		// the two keys that do exist are refused here.
+		// chunked decoding, overlap detection, holdback and SSE events. The
+		// three keys that exist are refused here.
 		if l.Plugin.BodyPolicy == "" {
 			return errors.New("plugin.body_mode buffered requires plugin.body_policy")
 		}
 		if l.Plugin.MutationPolicy == MutationPolicyReplace {
 			return errors.New("plugin.body_mode buffered cannot be combined with plugin.mutation_policy replace")
+		}
+		if l.Plugin.Chunked == ChunkedDecode {
+			return errors.New("plugin.body_mode buffered cannot be combined with plugin.chunked decode")
+		}
+		if l.Plugin.SSE == SSEEvents {
+			return errors.New("plugin.body_mode buffered cannot be combined with plugin.sse events")
 		}
 		if l.Plugin.MaxBufferedBody == 0 {
 			l.Plugin.MaxBufferedBody = DefaultMaxBufferedBody
@@ -458,6 +481,31 @@ func (l *ListenerConfig) Validate() error {
 			return fmt.Errorf("plugin.max_buffered_body %d does not fit plugin.max_memory_pages %d: buffered IN+OUT windows need %d bytes but the guest is limited to %d",
 				l.Plugin.MaxBufferedBody, pages, need, available)
 		}
+	}
+	switch l.Plugin.Chunked {
+	case "":
+		l.Plugin.Chunked = ChunkedReject
+	case ChunkedReject:
+	case ChunkedDecode:
+		if l.Plugin.DataMode != DataModeHTTP {
+			return errors.New("plugin.chunked decode requires plugin.data_mode http")
+		}
+	default:
+		return fmt.Errorf("unknown plugin.chunked %q (want reject or decode)", l.Plugin.Chunked)
+	}
+	switch l.Plugin.SSE {
+	case "":
+		l.Plugin.SSE = SSEBody
+	case SSEBody:
+	case SSEEvents:
+		if l.Plugin.DataMode != DataModeHTTP {
+			return errors.New("plugin.sse events requires plugin.data_mode http")
+		}
+		if l.Plugin.MutationPolicy == MutationPolicyReplace {
+			return errors.New("plugin.sse events cannot be combined with plugin.mutation_policy replace")
+		}
+	default:
+		return fmt.Errorf("unknown plugin.sse %q (want body or events)", l.Plugin.SSE)
 	}
 	if l.Plugin.MaxHeaderBytes == 0 {
 		l.Plugin.MaxHeaderBytes = DefaultMaxHeaderBytes

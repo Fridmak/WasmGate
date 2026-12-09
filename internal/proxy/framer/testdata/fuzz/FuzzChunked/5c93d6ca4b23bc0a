@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("\r")
+uint32(1048576)
+byte('/')

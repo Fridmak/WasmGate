@@ -51,6 +51,9 @@ fn handle(call: v4::Call, event: v4::Event<'_>, out: &mut v4::Output<'_>) -> i32
         v4::Phase::RequestHeaders | v4::Phase::ResponseHeaders => v4::ALLOW,
         v4::Phase::RequestBody | v4::Phase::ResponseBody => redact(&event, out),
         v4::Phase::Opaque => v4::DENY,
+        // The whole-body guest does not declare CapSSEEvents; fail closed on
+        // phase 6. This arm exists only to keep the match exhaustive.
+        v4::Phase::SseEvent => v4::DENY,
     }
 }
 

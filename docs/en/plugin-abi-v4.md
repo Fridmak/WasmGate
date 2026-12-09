@@ -34,6 +34,7 @@ are invalid. Route and deny verdicts never apply OUT effects.
 | 7 | `CapMutation` | Produce a replacement in OUT; the listener must also opt in |
 | 8 | `CapLifecycle` | Lifecycle plan with at least one lifecycle hook |
 | 12 | `CapRateCounters` | Kernel rate-limit snapshot on pre-dial events |
+| 13 | `CapSSEEvents` | Phase 6 events on `text/event-stream` responses |
 | 14 | `CapBodyReplace` | Produce OUT section 11, the complete replacement body of a buffered message |
 
 Body phases do not require state or mutation. With the default engine, reserve
@@ -57,6 +58,21 @@ guests, which is too small for a buffered replacement. `Event::whole_body()`
 returns the complete body of a buffered event and `Output::body_replace(body)`
 writes section 11.
 
+With `chunked: decode`, a chunked body is decoded for inspection but forwarded
+as the original wire bytes: chunk-size lines, CRLF and the terminating chunk are
+never rewritten. One chunk piece is one body event, and a same-length
+replacement edits only payload bytes. A chunked body ends with a zero-length
+`Last` event carrying the terminating chunk. Chunk extensions and trailers are
+framing errors.
+
+With `sse: events`, a `text/event-stream` response is split at empty lines and
+each complete event is one phase 6 event. An event may span chunk boundaries and
+is reassembled before dispatch; its payload never crosses an event boundary. An
+event above the unit bound (32 KiB) is a framing error. A chunked stream ends
+with a zero-length `Last` event carrying the terminating chunk; a
+`Content-Length` body marks its final event `Last`. An incomplete trailing event
+is forwarded but not dispatched.
+
 ## Phases and flags
 
 | Phase | ID |
@@ -66,14 +82,18 @@ writes section 11.
 | Response headers | 3 |
 | Response body | 4 |
 | Opaque stream | 5 |
+| SSE event | 6 |
 
 Flags: `First = 1`, `Last = 2`, `Truncated = 4`, `ClientToServer = 8`,
 `ServerToClient = 16`. A complete head carries `First | Last`. A body event
-carries `First` on the first block and `Last` on the final block. No body
-event is emitted for a zero-length body. A short transport read can emit a
-terminal `Last | Truncated` event with an empty blob and `First` if no body
-event preceded it. Truncated events never commit effects or forward their
-bytes. Direction flags are for opaque events; both bits cannot be set.
+carries `First` on the first block and `Last` on the final block. No body event
+is emitted for a zero-length identity body. A chunked body always ends with a
+zero-length `Last` event carrying the terminating chunk, including an otherwise
+empty chunked body. A short transport read can emit a terminal
+`Last | Truncated` event with an empty blob and `First` if no body event
+preceded it. Truncated events never commit effects or forward their bytes.
+Phase 6 events use the same flags; each complete SSE event is one unit.
+Direction flags are for opaque events; both bits cannot be set.
 
 ## Inspection plan bits
 
@@ -88,14 +108,17 @@ only when a plan bit needs it; a guest never declares the plan itself.
 | 8 | `InspectResponseBody` | Dispatch response-body events |
 | 16 | `InspectOpaqueStream` | Dispatch opaque-stream events |
 | 32 | `InspectLifecycle` | Run lifecycle hooks |
-| 64 | *reserved* | SSE events (phase 6, P3) |
+| 64 | `InspectSSEEvents` | Dispatch one event per `text/event-stream` event |
 | 128 | `InspectBodyReplace` | Accept OUT section 11 for a complete buffered body |
 
 `InspectBodyReplace` requires `InspectRequestBody` or `InspectResponseBody`.
 It is set only for a listener with `body_mode: buffered` and requires
-`CapBodyReplace` from the guest. It excludes an SSE-events plan (phase 6,
-P3). Bit 128 fills the last bit of the `uint8` plan; a future plan bit
-requires widening the field.
+`CapBodyReplace` from the guest. It excludes an SSE-events plan.
+
+`InspectSSEEvents` requires `InspectResponseHeaders`, excludes
+`InspectResponseBody` and `InspectBodyReplace`, and requires `CapSSEEvents`
+from the guest. It is set only for a listener with `sse: events`. Bit 128 fills
+the last bit of the `uint8` plan; a future plan bit requires widening the field.
 
 ## Envelope layout
 

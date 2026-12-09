@@ -194,6 +194,10 @@ func TestV4FeatureMatrix(t *testing.T) {
 			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody, PluginHTTP, 0},
 		{"http-buffered", config.DataModeHTTP, config.BodyPolicyBoth,
 			abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectResponseBody | abi4.InspectBodyReplace, PluginHTTP, uint64(abi4.CapBodyReplace)},
+		{"http-chunked", config.DataModeHTTP, "",
+			abi4.InspectRequestHeaders, PluginHTTP, 0},
+		{"http-sse", config.DataModeHTTP, config.BodyPolicyResponse,
+			abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectSSEEvents, PluginHTTP, uint64(abi4.CapSSEEvents)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := validated(t, edgeConfig([]string{backend}, func(lc *config.ListenerConfig) {
@@ -208,6 +212,12 @@ func TestV4FeatureMatrix(t *testing.T) {
 				if tc.name == "http-buffered" {
 					lc.Plugin.BodyMode = config.BodyModeBuffered
 					lc.Plugin.MaxBufferedBody = 1
+				}
+				if tc.name == "http-chunked" {
+					lc.Plugin.Chunked = config.ChunkedDecode
+				}
+				if tc.name == "http-sse" {
+					lc.Plugin.SSE = config.SSEEvents
 				}
 			}))
 			rt, err := NewChecked(cfg)
@@ -275,6 +285,81 @@ func TestResolveBufferedPipeline(t *testing.T) {
 			}
 			if opts.InCap == 0 || opts.OutCap == 0 || opts.Plan&abi4.InspectBodyReplace == 0 {
 				t.Fatalf("options = %+v, want buffered windows and plan bit", opts)
+			}
+		})
+	}
+}
+
+// TestResolveChunkedAndSSE covers the registry-side mapping and fail-fast rules
+// for the chunked and sse keys, including a programmatic config without
+// Validate.
+func TestResolveChunkedAndSSE(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*config.PluginConfig)
+		chunked bool
+		sse     bool
+		plan    abi4.Plan
+		wantErr bool
+	}{
+		{name: "chunked", mutate: func(pc *config.PluginConfig) { pc.Chunked = config.ChunkedDecode },
+			chunked: true, plan: abi4.InspectRequestHeaders},
+		{name: "sse", mutate: func(pc *config.PluginConfig) { pc.SSE = config.SSEEvents },
+			sse: true, plan: abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectSSEEvents},
+		{name: "sse response body", mutate: func(pc *config.PluginConfig) {
+			pc.SSE = config.SSEEvents
+			pc.BodyPolicy = config.BodyPolicyResponse
+		}, sse: true, plan: abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectSSEEvents},
+		{name: "sse both bodies", mutate: func(pc *config.PluginConfig) {
+			pc.SSE = config.SSEEvents
+			pc.BodyPolicy = config.BodyPolicyBoth
+		}, sse: true, plan: abi4.InspectRequestHeaders | abi4.InspectRequestBody | abi4.InspectResponseHeaders | abi4.InspectSSEEvents},
+		{name: "chunked and sse", mutate: func(pc *config.PluginConfig) {
+			pc.Chunked = config.ChunkedDecode
+			pc.SSE = config.SSEEvents
+		}, chunked: true, sse: true, plan: abi4.InspectRequestHeaders | abi4.InspectResponseHeaders | abi4.InspectSSEEvents},
+		{name: "sse buffered", mutate: func(pc *config.PluginConfig) {
+			pc.SSE = config.SSEEvents
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.BodyMode = config.BodyModeBuffered
+		}, wantErr: true},
+		{name: "sse replace", mutate: func(pc *config.PluginConfig) {
+			pc.SSE = config.SSEEvents
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.MutationPolicy = config.MutationPolicyReplace
+		}, wantErr: true},
+		{name: "chunked on headers", mutate: func(pc *config.PluginConfig) {
+			pc.DataMode = config.DataModeHeaders
+			pc.Chunked = config.ChunkedDecode
+		}, wantErr: true},
+		{name: "sse on once", mutate: func(pc *config.PluginConfig) {
+			pc.DataMode = config.DataModeOnce
+			pc.SSE = config.SSEEvents
+		}, wantErr: true},
+		{name: "unknown chunked", mutate: func(pc *config.PluginConfig) { pc.Chunked = "accept" }, wantErr: true},
+		{name: "unknown sse", mutate: func(pc *config.PluginConfig) { pc.SSE = "stream" }, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			tc.mutate(&pc)
+			pipeline, opts, err := resolvePluginPlan(pc)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolve accepted %+v (pipeline %+v)", pc, pipeline)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if pipeline.Chunked != tc.chunked || pipeline.SSE != tc.sse {
+				t.Fatalf("pipeline = %+v, want chunked=%v sse=%v", pipeline, tc.chunked, tc.sse)
+			}
+			if opts.Plan != tc.plan {
+				t.Fatalf("plan = %b, want %b", opts.Plan, tc.plan)
+			}
+			if tc.sse && opts.RequiredCaps&abi4.CapSSEEvents == 0 {
+				t.Fatalf("options do not require CapSSEEvents: %#x", opts.RequiredCaps)
 			}
 		})
 	}

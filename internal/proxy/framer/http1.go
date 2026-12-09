@@ -19,43 +19,76 @@ import (
 // for Transfer-Encoding, Upgrade, Expect, a duplicate Content-Length or a
 // value that is not a decimal int64.
 func ContentLength(block []byte, headers []envelope.Ent) (length int64, present bool, err error) {
-	for _, ent := range headers {
-		name := block[ent.NameOff : ent.NameOff+uint32(ent.NameLen)]
-		switch {
-		case bytes.EqualFold(name, []byte("transfer-encoding")):
-			return 0, false, fmt.Errorf("%w: transfer-encoding is not supported", ErrFraming)
-		case bytes.EqualFold(name, []byte("upgrade")), bytes.EqualFold(name, []byte("expect")):
-			return 0, false, fmt.Errorf("%w: upgrade and expect are not supported", ErrFraming)
-		case bytes.EqualFold(name, []byte("content-length")):
-			if present {
-				return 0, false, fmt.Errorf("%w: duplicate content-length", ErrFraming)
-			}
-			v := bytes.Trim(block[ent.ValOff:ent.ValOff+uint32(ent.ValLen)], " \t")
-			for _, c := range v {
-				if c < '0' || c > '9' {
-					return 0, false, fmt.Errorf("%w: invalid content-length", ErrFraming)
-				}
-			}
-			length, err = strconv.ParseInt(string(v), 10, 64)
-			if err != nil {
-				return 0, false, fmt.Errorf("%w: invalid content-length", ErrFraming)
-			}
-			present = true
-		}
+	length, present, chunked, err := bodyHeaders(block, headers)
+	if err != nil {
+		return 0, false, err
+	}
+	if chunked {
+		return 0, false, fmt.Errorf("%w: transfer-encoding is not supported", ErrFraming)
 	}
 	return length, present, nil
 }
 
-// RequestFraming derives identity body framing from one request head and its
-// parsed header index. It returns ErrTooLarge when the declared length is
-// above lim.MaxBody.
+// bodyHeaders digests the framing headers of one head. It refuses Upgrade,
+// Expect, a duplicate Content-Length and a transfer coding other than one
+// chunked token. Transfer-Encoding together with Content-Length is a framing
+// error in both directions (I3.3), regardless of whether the caller accepts
+// chunked.
+func bodyHeaders(block []byte, headers []envelope.Ent) (length int64, present, chunked bool, err error) {
+	for _, ent := range headers {
+		name := block[ent.NameOff : ent.NameOff+uint32(ent.NameLen)]
+		switch {
+		case bytes.EqualFold(name, []byte("transfer-encoding")):
+			if chunked {
+				return 0, false, false, fmt.Errorf("%w: duplicate transfer-encoding", ErrFraming)
+			}
+			v := bytes.Trim(block[ent.ValOff:ent.ValOff+uint32(ent.ValLen)], " \t")
+			if !bytes.EqualFold(v, []byte("chunked")) {
+				return 0, false, false, fmt.Errorf("%w: unsupported transfer-encoding %q", ErrFraming, v)
+			}
+			chunked = true
+		case bytes.EqualFold(name, []byte("upgrade")), bytes.EqualFold(name, []byte("expect")):
+			return 0, false, false, fmt.Errorf("%w: upgrade and expect are not supported", ErrFraming)
+		case bytes.EqualFold(name, []byte("content-length")):
+			if present {
+				return 0, false, false, fmt.Errorf("%w: duplicate content-length", ErrFraming)
+			}
+			v := bytes.Trim(block[ent.ValOff:ent.ValOff+uint32(ent.ValLen)], " \t")
+			for _, c := range v {
+				if c < '0' || c > '9' {
+					return 0, false, false, fmt.Errorf("%w: invalid content-length", ErrFraming)
+				}
+			}
+			length, err = strconv.ParseInt(string(v), 10, 64)
+			if err != nil {
+				return 0, false, false, fmt.Errorf("%w: invalid content-length", ErrFraming)
+			}
+			present = true
+		}
+	}
+	if chunked && present {
+		return 0, false, false, fmt.Errorf("%w: both transfer-encoding and content-length", ErrFraming)
+	}
+	return length, present, chunked, nil
+}
+
+// RequestFraming derives body framing from one request head and its parsed
+// header index. It returns ErrTooLarge when the declared length is above
+// lim.MaxBody. Transfer-Encoding: chunked is accepted only when
+// lim.AllowChunked is set; otherwise it is a framing error.
 //
 // RequestFraming makes no plugin decision: the caller still refuses CONNECT,
 // reads the head and applies verdicts.
 func RequestFraming(head []byte, headers []envelope.Ent, lim Limits) (Framing, error) {
-	length, _, err := ContentLength(head, headers)
+	length, _, chunked, err := bodyHeaders(head, headers)
 	if err != nil {
 		return Framing{}, err
+	}
+	if chunked {
+		if !lim.AllowChunked {
+			return Framing{}, fmt.Errorf("%w: transfer-encoding is not supported", ErrFraming)
+		}
+		return Framing{Kind: Chunked}, nil
 	}
 	if length > lim.MaxBody {
 		return Framing{}, fmt.Errorf("%w: request content-length %d", ErrTooLarge, length)
@@ -63,35 +96,83 @@ func RequestFraming(head []byte, headers []envelope.Ent, lim Limits) (Framing, e
 	return Framing{Kind: Identity, Length: length}, nil
 }
 
-// ResponseFraming derives identity body framing from one response head, its
-// parsed header index, the status code and whether the request was HEAD.
+// ResponseFraming derives body framing from one response head, its parsed
+// header index, the status code and whether the request was HEAD.
 // It returns ErrFraming for informational responses, a Content-Length on a
-// 204 response, a non-zero Content-Length on a 205 response and a body-bearing
-// response without Content-Length. It returns ErrTooLarge when the effective
+// 204 response, a non-zero Content-Length on a 205 response, Transfer-Encoding
+// together with Content-Length, and a body-bearing response without
+// Content-Length or chunked framing. It returns ErrTooLarge when the effective
 // body length is above lim.MaxBody.
 //
 // HEAD, 204, 205 and 304 responses carry no body: any declared length describes
-// a representation and is reported as Framing.Length zero.
+// a representation and is reported as Framing.Length zero. A text/event-stream
+// response is reported as Kind SSE when lim.AllowSSE is set; it may be chunked
+// even when lim.AllowChunked is false, and its declared length is not bounded
+// by MaxBody because SSE has only a per-event bound.
 func ResponseFraming(head []byte, headers []envelope.Ent, status int, headReq bool, lim Limits) (Framing, error) {
-	length, present, err := ContentLength(head, headers)
+	length, present, chunked, err := bodyHeaders(head, headers)
 	if err != nil {
 		return Framing{}, err
 	}
 	switch {
 	case status < 200:
 		return Framing{}, fmt.Errorf("%w: informational responses are not supported", ErrFraming)
-	case status == 204 && present, status == 205 && length != 0:
+	case status == 204 && (present || chunked), status == 205 && (chunked || length != 0):
 		return Framing{}, fmt.Errorf("%w: unexpected content-length for status %d", ErrFraming, status)
-	case headReq || status == 204 || status == 205 || status == 304:
+	}
+	if headReq || status == 204 || status == 205 || status == 304 {
+		if chunked && !lim.AllowChunked {
+			return Framing{}, fmt.Errorf("%w: transfer-encoding is not supported", ErrFraming)
+		}
 		// Content-Length on HEAD/304 describes a representation, not a body.
-		length = 0
-	case !present:
+		return Framing{Kind: Identity, HeadReq: headReq}, nil
+	}
+	if eventStream(head, headers, lim) {
+		if chunked {
+			return Framing{Kind: SSE, SSEChunked: true, HeadReq: headReq}, nil
+		}
+		if !present {
+			return Framing{}, fmt.Errorf("%w: response requires content-length", ErrFraming)
+		}
+		return Framing{Kind: SSE, Length: length, HeadReq: headReq}, nil
+	}
+	if chunked {
+		if !lim.AllowChunked {
+			return Framing{}, fmt.Errorf("%w: transfer-encoding is not supported", ErrFraming)
+		}
+		return Framing{Kind: Chunked, HeadReq: headReq}, nil
+	}
+	if !present {
 		return Framing{}, fmt.Errorf("%w: response requires content-length", ErrFraming)
 	}
 	if length > lim.MaxBody {
 		return Framing{}, fmt.Errorf("%w: response content-length %d", ErrTooLarge, length)
 	}
 	return Framing{Kind: Identity, Length: length, HeadReq: headReq}, nil
+}
+
+// eventStream reports whether one response is an unambiguous text/event-stream
+// body that the listener opted into. Exactly one Content-Type header is
+// required; the media type is compared without parameters.
+func eventStream(block []byte, headers []envelope.Ent, lim Limits) bool {
+	if !lim.AllowSSE {
+		return false
+	}
+	count := 0
+	event := false
+	for _, ent := range headers {
+		name := block[ent.NameOff : ent.NameOff+uint32(ent.NameLen)]
+		if !bytes.EqualFold(name, []byte("content-type")) {
+			continue
+		}
+		count++
+		v := bytes.Trim(block[ent.ValOff:ent.ValOff+uint32(ent.ValLen)], " \t")
+		if i := bytes.IndexByte(v, ';'); i >= 0 {
+			v = bytes.TrimRight(v[:i], " \t")
+		}
+		event = bytes.EqualFold(v, []byte("text/event-stream"))
+	}
+	return count == 1 && event
 }
 
 // Cursor produces the identity units of one transport read. It owns no buffer:

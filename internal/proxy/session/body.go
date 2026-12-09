@@ -165,6 +165,23 @@ func (r *connReader) fill(n int) (int, error) {
 	return read, err
 }
 
+// Unread returns bytes read past the current message boundary to the head
+// stream. The chunked decoder over-reads a chunk-size line and uses this to
+// keep a pipelined message intact. p is owned by the caller.
+func (r *connReader) Unread(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if len(r.pending) == 0 {
+		r.pending = p
+		return
+	}
+	buf := make([]byte, 0, len(p)+len(r.pending))
+	buf = append(buf, p...)
+	buf = append(buf, r.pending...)
+	r.pending = buf
+}
+
 // setReadDeadline applies t when the source supports deadlines. In-memory
 // readers used by tests simply ignore it.
 func (r *connReader) setReadDeadline(t time.Time) error {
