@@ -19,6 +19,10 @@
 //! structurally malformed, needs more than [`MAX_SPANS`] records, or is larger
 //! than [`MAX_BODY`] is denied.
 //!
+//! The same guest masks the first `Authorization` header of a request or
+//! response head through OUT section 10 when the listener enables
+//! `header_ops`. A head without that header is allowed without an effect.
+//!
 //! This is the SDK-level counterpart of the raw `wg-common` guest in
 //! `plugins/rust/examples/http_body_guard`.
 
@@ -26,7 +30,9 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use wg_sdk::wg_common::v4::{MAX_SPANS, MAX_SPAN_LEN};
-use wg_sdk::{caps, json::strings, matcher::Matcher, plugin, Ctx, Payload, Phase, Verdict};
+use wg_sdk::{
+    caps, json::strings, matcher::Matcher, plugin, Ctx, HeaderOp, Payload, Phase, Verdict,
+};
 
 /// Largest complete body this guest accepts.
 const MAX_BODY: usize = 32 * 1024;
@@ -43,7 +49,7 @@ const SECRET_KEYS: Matcher<'static> = Matcher::new(&[
 ]);
 
 plugin!(
-    caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP,
+    caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP | caps::HEADER_OPS,
     handle,
     80 * 1024,
     40 * 1024
@@ -54,11 +60,35 @@ fn handle(ctx: &mut Ctx<'_>) -> Verdict {
         return Verdict::DENY;
     }
     match ctx.phase() {
-        Phase::RequestHeaders | Phase::ResponseHeaders => Verdict::ALLOW,
+        Phase::RequestHeaders | Phase::ResponseHeaders => redact_authorization(ctx),
         Phase::RequestBody | Phase::ResponseBody => body(ctx),
         Phase::Opaque => Verdict::DENY,
         // The guest does not declare CapSSEEvents; fail closed.
         Phase::SseEvent => Verdict::DENY,
+    }
+}
+
+/// Masks the value of the first `Authorization` header of a head event.
+///
+/// The host builds the header index, so the operation names the entry the
+/// kernel masks in place; the head length stays unchanged. The name is
+/// compared ignoring ASCII case. A head without the header allows without an
+/// effect, and a failed effect write denies the event.
+fn redact_authorization(ctx: &mut Ctx<'_>) -> Verdict {
+    let found = ctx
+        .headers()
+        .iter()
+        .enumerate()
+        .find(|(_, (name, _))| wg_sdk::wg_common::eq_ci(name, b"Authorization"));
+    let Some((index, _)) = found else {
+        return Verdict::ALLOW;
+    };
+    let Ok(index) = u16::try_from(index) else {
+        return Verdict::DENY;
+    };
+    match ctx.out().header_ops(&[HeaderOp::mask(index)]) {
+        Ok(()) => Verdict::ALLOW,
+        Err(_) => Verdict::DENY,
     }
 }
 
@@ -183,6 +213,10 @@ mod tests {
         wg_sdk::Flags::from_bits(wg_sdk::Flags::FIRST.bits() | wg_sdk::Flags::LAST.bits())
     }
 
+    /// Capabilities the guest declares; the fake context starts with them so a
+    /// policy branch that writes an effect finds its capability.
+    const GUEST_CAPS: i64 = caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP | caps::HEADER_OPS;
+
     fn run_body<'a>(
         body: &'a [u8],
         out: &'a mut [u8],
@@ -190,7 +224,7 @@ mod tests {
     ) -> testing::Outcome<'a> {
         let test = Test::new(Phase::RequestBody, body, out, scratch)
             .with_flags(first_last())
-            .with_caps(caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP);
+            .with_caps(GUEST_CAPS);
         testing::run(test, handle)
     }
 
@@ -419,12 +453,52 @@ break"}"#,
     }
 
     #[test]
-    fn header_and_opaque_phases_do_not_rewrite() {
+    fn masks_the_authorization_header() {
         let mut out = [0u8; 64];
         let mut scratch = [0u8; 64];
-        let test = Test::new(Phase::RequestHeaders, b"", &mut out, &mut scratch);
-        assert_eq!(testing::run(test, handle).verdict, Verdict::ALLOW);
+        let test = Test::new(Phase::RequestHeaders, b"", &mut out, &mut scratch)
+            .with_headers(&[
+                (b"Host", b"example.test"),
+                (b"Authorization", b"Bearer secret"),
+            ])
+            .with_caps(GUEST_CAPS);
+        let outcome = testing::run(test, handle);
+        assert_eq!(outcome.verdict, Verdict::ALLOW);
+        assert!(outcome.written > 0);
+        let mut ops = testing::header_ops(outcome.header_ops);
+        assert_eq!(ops.next(), Some(HeaderOp::mask(1)));
+        assert_eq!(ops.next(), None);
+    }
 
+    #[test]
+    fn authorization_name_matches_ignoring_ascii_case() {
+        let mut out = [0u8; 64];
+        let mut scratch = [0u8; 64];
+        let test = Test::new(Phase::ResponseHeaders, b"", &mut out, &mut scratch)
+            .with_headers(&[(b"authorization", b"Bearer secret")])
+            .with_caps(GUEST_CAPS);
+        let outcome = testing::run(test, handle);
+        assert_eq!(outcome.verdict, Verdict::ALLOW);
+        let mut ops = testing::header_ops(outcome.header_ops);
+        assert_eq!(ops.next(), Some(HeaderOp::mask(0)));
+        assert_eq!(ops.next(), None);
+    }
+
+    #[test]
+    fn allows_a_head_without_authorization() {
+        let mut out = [0u8; 64];
+        let mut scratch = [0u8; 64];
+        let test = Test::new(Phase::RequestHeaders, b"", &mut out, &mut scratch)
+            .with_headers(&[(b"Host", b"example.test"), (b"Accept", b"text/plain")])
+            .with_caps(GUEST_CAPS);
+        let outcome = testing::run(test, handle);
+        assert_eq!(outcome.verdict, Verdict::ALLOW);
+        assert_eq!(outcome.header_ops, None);
+        assert_eq!(outcome.written, 0);
+    }
+
+    #[test]
+    fn opaque_is_denied() {
         let mut out = [0u8; 64];
         let mut scratch = [0u8; 64];
         let test = Test::new(Phase::Opaque, b"x", &mut out, &mut scratch);
@@ -450,7 +524,7 @@ break"}"#,
         let test = Test::new(Phase::RequestBody, body, out, scratch)
             .with_flags(flags)
             .with_overlap(overlap)
-            .with_caps(caps::HTTP_HEADERS | caps::SPANS | caps::OVERLAP);
+            .with_caps(GUEST_CAPS);
         testing::run(test, handle)
     }
 

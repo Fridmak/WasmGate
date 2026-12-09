@@ -3,12 +3,16 @@
 ABI v4 reference guest for span redaction (C1), written on `wg-sdk`. It scans a
 complete buffered body and names the byte ranges of declared secret string
 values through OUT section 9. The kernel masks those ranges with `*` in place,
-so the body length and `Content-Length` stay unchanged.
+so the body length and `Content-Length` stay unchanged. On head events it masks
+the first `Authorization` header through OUT section 10 when the listener
+enables `header_ops`.
 
-The guest declares `CapSpans` and requires a listener with the `redact`
-mutation policy. It no longer declares `CapBodyReplace` and returns no body
-replacement. A listener without the policy rejects the spans section; a guest
-without the capability is denied by the kernel.
+The guest declares `CapSpans` and `CapHeaderOps`. The span path requires a
+listener with the `redact` mutation policy; the header path requires
+`header_ops: true` on an `http` listener. It no longer declares
+`CapBodyReplace` and returns no body replacement. A listener without the
+matching policy or flag rejects the effect section; a guest without the
+capability is denied by the kernel.
 
 ```yaml
 plugin:
@@ -18,9 +22,16 @@ plugin:
   body_policy: both
   body_mode: buffered
   mutation_policy: redact
+  header_ops: true
   max_buffered_body: 32768
   hook_budget_per_conn: 250ms
 ```
+
+With `header_ops: true` the guest finds the first header named `Authorization`
+(ASCII case-insensitive) on request and response heads and masks its value with
+`HeaderOp::mask`; the head length stays unchanged. A head without that header
+is allowed without an effect. Header ops and body spans are separate sections,
+so a listener can enable either or both.
 
 The same guest covers cross-unit detection (C13) in framed mode: it declares
 `CapOverlap`, and when a body event is not a single complete event with an empty
@@ -67,13 +78,14 @@ denied.
 fit the kernel windows derived from `max_buffered_body: 32768`.
 
 The fixtures cover masking in request and response bodies, nesting and
-case-insensitive keys, non-string and empty values, malformed JSON, and a key
-cut between two units (`06_overlap_deny_split_key.json`) with a unit pair
-without a complete key (`07_overlap_allow_without_key.json`).
+case-insensitive keys, non-string and empty values, malformed JSON, a key cut
+between two units (`06_overlap_deny_split_key.json`) with a unit pair without a
+complete key (`07_overlap_allow_without_key.json`), and the request
+`Authorization` header mask (`08_header_mask_authorization.json`).
 
 The native tests cover masking, nesting, every offset, malformed bodies, the
-body and span limits, long-value splitting and idempotence. Build and test from
-`plugins/rust/examples`:
+body and span limits, long-value splitting, idempotence, and the header mask on
+request and response heads. Build and test from `plugins/rust/examples`:
 
 ```bash
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
