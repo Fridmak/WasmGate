@@ -121,7 +121,7 @@ func (a *sseAdapter) takeEvent() (Unit, bool, error) {
 	if err != nil || !ok {
 		return Unit{}, false, err
 	}
-	out := Unit{Wire: unit.Wire, Payload: unit.Payload, Flags: abi4.Flags(unit.Flags)}
+	out := Unit{Wire: unit.Wire, Payload: unit.Payload, Read: len(unit.Wire), Flags: abi4.Flags(unit.Flags)}
 	if a.dec == nil && a.left == 0 && a.split.Empty() {
 		out.Flags |= abi4.FlagLast
 	}
@@ -138,7 +138,7 @@ func (a *sseAdapter) finishOrEOF() (Unit, error) {
 		return Unit{}, err
 	}
 	if ok {
-		out := Unit{Wire: unit.Wire, Payload: unit.Payload, Flags: abi4.Flags(unit.Flags)}
+		out := Unit{Wire: unit.Wire, Payload: unit.Payload, Read: len(unit.Wire), Flags: abi4.Flags(unit.Flags)}
 		a.last = out
 		a.spans = a.split.EventSpans()
 		return out, nil

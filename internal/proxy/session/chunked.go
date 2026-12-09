@@ -39,7 +39,7 @@ func (a *chunkedAdapter) Next(dst []byte) (Unit, error) {
 		return Unit{}, err
 	}
 	a.last = piece
-	return Unit{Wire: piece.Wire, Payload: piece.Payload(), Flags: abi4.Flags(piece.Flags)}, nil
+	return Unit{Wire: piece.Wire, Payload: piece.Payload(), Read: len(piece.Wire), Flags: abi4.Flags(piece.Flags)}, nil
 }
 
 // Confirmed reports the whole piece: chunked framing has no withheld tail.

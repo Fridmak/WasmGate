@@ -308,7 +308,7 @@ func (a *framedAdapter) Next(dst []byte) (Unit, error) {
 		flags |= abi4.FlagTruncated
 		a.pending = fmt.Errorf("%w: incomplete body: %w", framer.ErrFraming, err)
 	}
-	return Unit{Wire: unit, Payload: unit, Flags: flags}, nil
+	return Unit{Wire: unit, Payload: unit, Read: n, Flags: flags}, nil
 }
 
 // Confirmed reports the prefix of the last unit that may be forwarded.
@@ -402,7 +402,7 @@ func (a *headOnlyAdapter) Next(dst []byte) (Unit, error) {
 	}
 	a.left -= int64(n)
 	a.last = n
-	return Unit{Wire: dst[:n], Payload: dst[:n]}, nil
+	return Unit{Wire: dst[:n], Payload: dst[:n], Read: n}, nil
 }
 
 // Confirmed reports the whole chunk.

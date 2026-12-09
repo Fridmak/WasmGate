@@ -119,6 +119,12 @@ type Options struct {
 	// event. It is zero or 1..MaxOverlap, requires a body policy, and is not
 	// available with BodyBuffered.
 	Overlap int
+	// Holdback is the number of trailing identity unit bytes withheld from the
+	// peer until the next unit is read and the guest has decided. It is zero
+	// or 1..MaxHoldback, requires a body policy, and requires the framed
+	// identity path: body_mode buffered, chunked decoding, sse events and
+	// head_policy first are refused.
+	Holdback int
 	// Chunked accepts Transfer-Encoding: chunked bodies and inspects their
 	// decoded payload. It is resolved from the listener's chunked key.
 	Chunked bool
@@ -224,6 +230,10 @@ type Unit struct {
 	// Payload is the inspected part of Wire. For identity framing it equals
 	// Wire; a buffered adapter may report a different view.
 	Payload []byte
+	// Read is the number of new bytes read from the source for this unit. It
+	// excludes the tail prepended by holdback, so the session charges the
+	// declared body remainder once. A truncated or empty unit may carry zero.
+	Read int
 	// Flags carries First, Last and Truncated in the ABI v4 encoding.
 	Flags abi4.Flags
 }
@@ -273,18 +283,23 @@ type BodyAdapter interface {
 }
 
 var (
-	errHeaderMutation = errors.New("proxy: header mutations are not supported")
-	errDenied         = errors.New("proxy: message rejected by wasm on_event hook")
-	errEventEffects   = errors.New("proxy: effects are not enabled for this event")
-	errPinnedModel    = errors.New("proxy: state_model pinned requires a pinning engine")
-	errPinnedScope    = errors.New("proxy: state_model pinned requires state_scope connection")
-	errSSEBuffered    = errors.New("proxy: sse events cannot be combined with body_mode buffered")
-	errSSEMutation    = errors.New("proxy: sse events cannot be combined with mutation_policy replace")
-	errChunkedBuffer  = errors.New("proxy: chunked decoding cannot be combined with body_mode buffered")
-	errOverlapPolicy  = errors.New("proxy: overlap requires a body policy")
-	errOverlapBuffer  = errors.New("proxy: overlap cannot be combined with body_mode buffered")
-	errSpansPolicy    = errors.New("proxy: body spans require mutation_policy redact")
-	errSpansSSE       = errors.New("proxy: body spans cannot be combined with sse events")
+	errHeaderMutation   = errors.New("proxy: header mutations are not supported")
+	errDenied           = errors.New("proxy: message rejected by wasm on_event hook")
+	errEventEffects     = errors.New("proxy: effects are not enabled for this event")
+	errPinnedModel      = errors.New("proxy: state_model pinned requires a pinning engine")
+	errPinnedScope      = errors.New("proxy: state_model pinned requires state_scope connection")
+	errSSEBuffered      = errors.New("proxy: sse events cannot be combined with body_mode buffered")
+	errSSEMutation      = errors.New("proxy: sse events cannot be combined with mutation_policy replace")
+	errChunkedBuffer    = errors.New("proxy: chunked decoding cannot be combined with body_mode buffered")
+	errOverlapPolicy    = errors.New("proxy: overlap requires a body policy")
+	errOverlapBuffer    = errors.New("proxy: overlap cannot be combined with body_mode buffered")
+	errHoldbackPolicy   = errors.New("proxy: body holdback requires a body policy")
+	errHoldbackBuffered = errors.New("proxy: body holdback cannot be combined with body_mode buffered")
+	errHoldbackSSE      = errors.New("proxy: body holdback cannot be combined with sse events")
+	errHoldbackChunked  = errors.New("proxy: body holdback cannot be combined with chunked decoding")
+	errHoldbackFirst    = errors.New("proxy: body holdback requires head_policy each")
+	errSpansPolicy      = errors.New("proxy: body spans require mutation_policy redact")
+	errSpansSSE         = errors.New("proxy: body spans cannot be combined with sse events")
 )
 
 // Session is one HTTP/1 connection under inspection. It is created before the
@@ -355,6 +370,26 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 	}
 	if o.Overlap > 0 && o.BodyMode == BodyBuffered {
 		return nil, errOverlapBuffer
+	}
+	if o.Holdback < 0 || o.Holdback > MaxHoldback {
+		return nil, fmt.Errorf("%w: %d, want 0..%d", errHoldbackRange, o.Holdback, MaxHoldback)
+	}
+	if o.Holdback > 0 {
+		if o.Body == BodyNone {
+			return nil, errHoldbackPolicy
+		}
+		if o.BodyMode == BodyBuffered {
+			return nil, errHoldbackBuffered
+		}
+		if o.SSE {
+			return nil, errHoldbackSSE
+		}
+		if o.Chunked {
+			return nil, errHoldbackChunked
+		}
+		if o.HeadPolicy == HeadFirst {
+			return nil, errHoldbackFirst
+		}
 	}
 	if o.SSE && o.BodyMode == BodyBuffered {
 		return nil, errSSEBuffered
@@ -581,7 +616,7 @@ func (s *Session) bodyAdapter(inspect bool, head []byte, r *connReader, f framer
 			if s.o.BodyMode == BodyBuffered {
 				return newBufferedAdapter(head, r, f, s.o.MaxBufferedBody)
 			}
-			return newFramedAdapter(r, f, s.limits(), mutate, 0)
+			return newFramedAdapter(r, f, s.limits(), mutate, s.o.Holdback)
 		}
 		return newHeadOnlyAdapter(r, f, s.limits())
 	case framer.Chunked:

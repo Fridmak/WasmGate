@@ -102,7 +102,7 @@ func (a *bufferedAdapter) Next([]byte) (Unit, error) {
 	a.left = 0
 	a.done = true
 	a.started = true
-	return Unit{Wire: a.wire, Payload: a.body, Flags: abi4.FlagFirst | abi4.FlagLast}, nil
+	return Unit{Wire: a.wire, Payload: a.body, Read: len(a.wire), Flags: abi4.FlagFirst | abi4.FlagLast}, nil
 }
 
 // Confirmed reports the whole replacement body (or the original body when the

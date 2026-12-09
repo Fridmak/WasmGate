@@ -461,7 +461,9 @@ func (s *Session) relayBody(ctx context.Context, dir direction, ex *exchange, he
 			return err
 		}
 		if ex != nil && !buffered && framing.Kind != framer.Chunked {
-			ex.reqLeft.Add(-int64(len(unit.Wire)))
+			// Charge only fresh bytes: a holdback unit starts with the tail of
+			// the previous unit, which was already charged when it was read.
+			ex.reqLeft.Add(-int64(unit.Read))
 		}
 		if inspect {
 			result, err := s.dispatchBodyUnit(ctx, phase, dir, unit.Payload, unit.Flags)
