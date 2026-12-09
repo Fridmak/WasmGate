@@ -240,12 +240,16 @@ chunks and is reassembled before dispatch.
 
 ```yaml
 plugin:
-  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/sse_guard/sse_guard.wasm"
   data_mode: http
   head_policy: each
   sse: events               # body (default) | events
   hook_budget_per_conn: 250ms
 ```
+
+`plugins/rust/examples/sse_guard/` is the reference guest for this phase: it
+declares `CapSSEEvents`, allows clean events and denies an event containing a
+blocked marker.
 
 `sse: events` requires `data_mode: http`, excludes `body_mode: buffered` and
 `mutation_policy: replace` or `redact`, and can be combined with

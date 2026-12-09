@@ -244,12 +244,16 @@ plugin:
 
 ```yaml
 plugin:
-  path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
+  path: "../plugins/rust/examples/sse_guard/sse_guard.wasm"
   data_mode: http
   head_policy: each
   sse: events               # body (по умолчанию) | events
   hook_budget_per_conn: 250ms
 ```
+
+`plugins/rust/examples/sse_guard/` — эталонный гость для этой фазы: он
+объявляет `CapSSEEvents`, разрешает чистые события и запрещает событие с
+маркером `blocked`.
 
 `sse: events` требует `data_mode: http`, несовместим с `body_mode: buffered`
 и `mutation_policy: replace` или `redact` и может сочетаться с
