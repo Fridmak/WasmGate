@@ -94,6 +94,7 @@ Showcase со всеми плагинами: [`configs/showcase.yaml`](../../con
 | `chunked` | `reject` | Только `http`: `reject` отвергает `Transfer-Encoding: chunked`; `decode` принимает его, проверяет декодированный payload и пересылает исходные байты провода |
 | `sse` | `body` | Только `http`: `body` считает ответ `text/event-stream` обычным телом; `events` отправляет одно событие фазы 6 на каждый ивент и требует `CapSSEEvents` у гостя. Несовместим с `body_mode: buffered` и `mutation_policy: replace` или `redact` |
 | `head_policy` | `first` | Только `http`: `first` проверяет один head и без `body_policy` отдаёт соединение relay; `each` проверяет каждый запрос соединения |
+| `header_ops` | false | Только `http` с `head_policy: each`: разрешить гостю с `CapHeaderOps` маскировать или удалять заголовки проверяемого head запроса или ответа по индексу через OUT-секцию 10; см. [операции с заголовками](plugins.md#операции-с-заголовками) |
 | `state_scope` | `message` | Только `http`: `message` сбрасывает состояние направления на каждом его head; `connection` хранит его до закрытия соединения |
 | `state_model` | `envelope` | Только `http`: `envelope` передаёт состояние в секциях ABI и возвращает инстанс гостя в пул после каждого вызова; `pinned` закрепляет один инстанс за соединением и требует `state_scope: connection` |
 | `hook_budget_per_conn` | — (обязателен) | Суммарное время исполнения гостя на одно соединение; должно быть больше нуля для любого листенера с плагином |
@@ -117,6 +118,26 @@ host I/O. Подробности — в [плагинах](plugins.md#бюдже
 `head_policy: first` без `body_policy` проверяет один head и отдаёт соединение
 opaque relay, поэтому быстрый путь `splice` сохраняется. `route_pools` запрещён
 с `head_policy: each`; `state_model: pinned` требует `state_scope: connection`.
+
+`header_ops` принимается только с `data_mode: http` и `head_policy: each`.
+Ключ запрещён с `data_mode: headers` и с `head_policy: first`: у одноразового
+compatibility-пути нет пересборки head на каждое сообщение. Включение требует
+гостя, объявившего `CapHeaderOps`; модуль без бита отвергается при загрузке. Когда ключ включён, гость может вернуть записи
+OUT-секции 10 для каждого увиденного head запроса или ответа:
+`{op u8, reserved u8, index u16}`, не более 128 записей на событие, где `op` 1
+маскирует значение указанного заголовка символом `*`, а `op` 2 удаляет всю
+строку заголовка. Индекс адресует индекс заголовков head этого события. Маска
+сохраняет длину head; drop её уменьшает, и ядро заново разбирает пересобранный
+head перед пересылкой. Заголовки `Content-Length`, `Transfer-Encoding`,
+`Connection`, `Upgrade`, `Expect`, `Keep-Alive`, `TE`, `Trailer` и
+`Proxy-Connection` нельзя удалять; `Content-Length` и `Transfer-Encoding`
+нельзя маскировать. Имена сравниваются без учёта регистра. Некорректная
+запись, индекс вне head, защищённое имя или head, который не разбирается
+заново, закрывают соединение, и ни один байт этого head не пересылается.
+Header ops не требуют `body_policy`; секция 10 и body-секции 9 и 11 никогда не
+передаются в одном событии. Head ответа отправляется только если его выбрал
+план, например `body_policy: response` или `both`. См.
+[операции с заголовками](plugins.md#операции-с-заголовками).
 
 `body_mode: buffered` требует `body_policy` и запрещён с
 `mutation_policy: replace`. Он также несовместим с `chunked: decode`,

@@ -74,7 +74,9 @@ docker compose -f ... --profile dp up -d data-plane
   not negotiate h2.
 - Budget and accept-rate behaviour under load: the configuration is validated,
   but the scenarios assert behaviour, not saturation.
-- Header operations: not implemented in this release.
+- Header operations: implemented in the kernel and covered by unit and fixture
+  tests, but this matrix does not configure `header_ops`; no scenario listener
+  exercises a head mask or drop.
 - Holdback: implemented in the kernel, but this matrix does not run a guest
   that masks a partial unit; the span redaction scenarios above do not exercise
   `holdback_bytes`.

@@ -128,7 +128,8 @@ plugin:
   client read; body bytes already read are forwarded before the connection
   closes.
 - With `mutation_policy: replace`, a guest can replace an inspected body
-  chunk with exactly the same number of bytes. Headers cannot be mutated.
+  chunk with exactly the same number of bytes. A body replacement cannot edit a
+  head; header masking and dropping are a separate `header_ops` mechanism.
   An unauthorized or invalid replacement closes the connection. Body checks
   are streaming, not atomic over the whole message: bytes already forwarded
   cannot be recalled on a later rejection. The proxy does not decode content
@@ -156,6 +157,57 @@ plugin:
   state of one connection is never readable by another; this is an invariant,
   not a warning. Do not use persisted Wasm globals as session state in
   `envelope` mode: pooled instances are reused across connections.
+
+## Header operations
+
+`header_ops: true` lets a guest mask or drop individual headers of an inspected
+request or response head. It requires `data_mode: http`, `head_policy: each`,
+and a guest declaring `CapHeaderOps` (bit 10); a module without the bit is
+refused at load. `data_mode: headers` and `http` with `head_policy: first` are
+refused at validation: the one-head compatibility path has no per-message head
+rebuild. The value defaults to `false`.
+
+```yaml
+plugin:
+  path: "../plugins/rust/examples/secret_redact/secret_redact.wasm"
+  data_mode: http
+  head_policy: each
+  header_ops: true
+  hook_budget_per_conn: 250ms
+```
+
+- A head event carries the usual IN header index. The guest returns OUT
+  section 10 records in guest order: little-endian
+  `{op u8, reserved u8, index u16}`, four bytes each, at most 128 records per
+  event. `op` is `1` (mask) or `2` (drop); `reserved` must be zero. `index`
+  addresses an entry of that event's header index, which is capped at 512
+  entries like any other head.
+- A mask overwrites the value bytes with `*` and changes nothing else: the
+  name, colon, spacing, CRLF and the total head length stay unchanged. A drop
+  removes the complete header line, name through value and CRLF, and keeps the
+  order of the remaining lines.
+- The kernel rebuilds the head and re-parses it with the request or response
+  grammar before forwarding. A malformed record, an out-of-range index, an
+  index entry that does not describe a header line, a forbidden name, or a
+  rebuilt head that does not re-parse denies the message and closes the
+  connection; nothing of that head is forwarded.
+- Framing and connection state are protected. `Content-Length`,
+  `Transfer-Encoding`, `Connection`, `Upgrade`, `Expect`, `Keep-Alive`, `TE`,
+  `Trailer` and `Proxy-Connection` cannot be dropped; `Content-Length` and
+  `Transfer-Encoding` cannot be masked. Names compare case-insensitively, and
+  framing is derived from the original head, so a drop never changes the body
+  length the relay uses.
+- Header ops apply per head and never leak into the next message of a
+  keep-alive connection. They do not require `body_policy`, and they add no
+  response-head event: a response head is inspected only when the plan selects
+  it, for example with `body_policy: response` or `both`. Section 10 is
+  mutually exclusive with mutation (6), spans (9) and body replacement (11) in
+  one event: header and body effects are separate.
+- `plugins/rust/examples/secret_redact/` is the reference guest for this
+  mechanism: with `header_ops: true` it masks the first `Authorization` header
+  on request and response heads, and a head without that header is allowed
+  without an effect. Its header fixture is
+  `08_header_mask_authorization.json`.
 
 ## Chunked bodies and SSE events
 

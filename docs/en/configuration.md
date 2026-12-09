@@ -94,6 +94,7 @@ on reload, so a reload does not reset its balance.
 | `chunked` | `reject` | `http` only: `reject` refuses `Transfer-Encoding: chunked`; `decode` accepts it, inspects the decoded payload and forwards the original wire bytes |
 | `sse` | `body` | `http` only: `body` treats a `text/event-stream` response as ordinary body bytes; `events` dispatches one phase 6 event per event and requires a guest with `CapSSEEvents`. Refused with `body_mode: buffered` and `mutation_policy: replace` or `redact` |
 | `head_policy` | `first` | `http` only: `first` inspects one head and, without `body_policy`, hands the connection to the relay; `each` inspects every request head of the connection |
+| `header_ops` | false | `http` only with `head_policy: each`: allow a guest declaring `CapHeaderOps` to mask or drop indexed headers of an inspected request or response head through OUT section 10; see [header operations](plugins.md#header-operations) |
 | `state_scope` | `message` | `http` only: `message` resets a direction's state at each head; `connection` keeps it until the connection closes |
 | `state_model` | `envelope` | `http` only: `envelope` carries state in the ABI sections and returns the guest instance to the pool after every call; `pinned` keeps one guest instance per connection and requires `state_scope: connection` |
 | `hook_budget_per_conn` | — (required) | Total guest execution time allowed on one connection; must be greater than zero for every listener with a plugin |
@@ -118,6 +119,26 @@ response is forwarded. `head_policy: first` without `body_policy` inspects one
 head and then hands the connection to the opaque relay, so the splice fast path
 remains available. `route_pools` is refused with `head_policy: each`;
 `state_model: pinned` requires `state_scope: connection`.
+
+`header_ops` is accepted only with `data_mode: http` and `head_policy: each`.
+It is refused with `data_mode: headers` and with `head_policy: first`: the
+one-head compatibility path has no per-message head rebuild. Enabling it
+requires a guest declaring `CapHeaderOps`; a module without the bit is refused
+at load. With the key enabled, a guest may return OUT section 10 records for
+each request or response head it sees: `{op u8, reserved u8, index u16}`, at
+most 128 records per event, where `op` 1 masks the named header value with `*`
+and `op` 2 drops the whole header line. The index addresses the header index of
+that event's head. Masking keeps the head length; dropping shortens it, and the
+kernel re-parses the rebuilt head before forwarding it. `Content-Length`,
+`Transfer-Encoding`, `Connection`, `Upgrade`, `Expect`, `Keep-Alive`, `TE`,
+`Trailer` and `Proxy-Connection` cannot be dropped; `Content-Length` and
+`Transfer-Encoding` cannot be masked. Names compare case-insensitively. An
+invalid record, an out-of-range index, a protected name or a rebuilt head that
+does not re-parse closes the connection with nothing of that head forwarded.
+Header ops do not require `body_policy`; section 10 and the body sections 9 and
+11 never travel in the same event. Response heads are dispatched only when the
+plan selects them, for example with `body_policy: response` or `both`. See
+[header operations](plugins.md#header-operations).
 
 `body_mode: buffered` requires `body_policy` and is refused with
 `mutation_policy: replace`. It is also exclusive with `chunked: decode`,
