@@ -17,7 +17,14 @@ var (
 	errEmptyBodyRead  = errors.New("proxy: empty body buffer")
 	errMutationPolicy = errors.New("proxy: body mutation requires mutation_policy replace")
 	errMutationLength = errors.New("proxy: body mutation changed chunk length")
+	errHoldbackRange  = errors.New("proxy: body holdback out of range")
+	errHoldbackBuffer = errors.New("proxy: body unit buffer too small for the holdback tail")
 )
+
+// MaxHoldback is the kernel ceiling of holdback_bytes: the number of trailing
+// unit bytes a framed adapter withholds from the peer until the next unit is
+// read and the guest has decided. Configuration validates against it.
+const MaxHoldback = 256
 
 var (
 	headerTerminator = []byte("\r\n\r\n")
@@ -194,29 +201,53 @@ func (r *connReader) setReadDeadline(t time.Time) error {
 // framedAdapter produces inspected identity units. The unit is one socket
 // read, capped by the message remainder, so a unit never crosses a message
 // boundary and its Payload aliases the caller's buffer for in-place mutation.
+// With holdback, every unit after the first starts with the withheld tail of
+// the previous unit, and every unit but the last withholds its own trailing
+// hold bytes until the next read.
 type framedAdapter struct {
 	src      *connReader
 	left     int64
 	started  bool
 	mutate   bool
+	hold     int
 	lastWire []byte
 	lastPay  []byte
+	tail     [MaxHoldback]byte
+	tailN    int
 	mapping  [1]framer.WireSpan
 	pending  error
 }
 
 // newFramedAdapter binds the reader to an identity framing decision. mutate
-// enables same-length replacement in Replace.
-func newFramedAdapter(r *connReader, f framer.Framing, lim framer.Limits, mutate bool) (*framedAdapter, error) {
+// enables same-length replacement in Replace. hold withholds the trailing hold
+// bytes of every unit but the last; it is zero or 1..MaxHoldback.
+func newFramedAdapter(r *connReader, f framer.Framing, lim framer.Limits, mutate bool, hold int) (*framedAdapter, error) {
 	if f.Length < 0 || f.Length > lim.MaxBody {
 		return nil, fmt.Errorf("%w: declared body length %d", framer.ErrTooLarge, f.Length)
 	}
-	return &framedAdapter{src: r, left: f.Length, mutate: mutate}, nil
+	if hold < 0 || hold > MaxHoldback {
+		return nil, fmt.Errorf("%w: %d, want 0..%d", errHoldbackRange, hold, MaxHoldback)
+	}
+	return &framedAdapter{src: r, left: f.Length, mutate: mutate, hold: hold}, nil
 }
 
-// Next reads the next unit. A transport error after partial data yields one
-// final unit carrying FlagTruncated; the session forwards nothing from it and
-// reads the terminal error on the next call.
+// captureTail copies the last hold bytes of the previous unit into the
+// dedicated tail buffer. It must run before dst is overwritten: lastWire
+// aliases dst, so a unit that starts with the tail would otherwise erase it.
+func (a *framedAdapter) captureTail() {
+	n := len(a.lastWire)
+	if n > a.hold {
+		n = a.hold
+	}
+	copy(a.tail[:n], a.lastWire[len(a.lastWire)-n:])
+	a.tailN = n
+}
+
+// Next reads the next unit. With holdback the unit starts with the withheld
+// tail of the previous unit, followed by fresh bytes from the reader. A
+// transport error after partial data yields one final unit carrying
+// FlagTruncated; the session forwards nothing from it and reads the terminal
+// error on the next call.
 func (a *framedAdapter) Next(dst []byte) (Unit, error) {
 	if a.pending != nil {
 		err := a.pending
@@ -229,7 +260,17 @@ func (a *framedAdapter) Next(dst []byte) (Unit, error) {
 	if len(dst) == 0 {
 		return Unit{}, errEmptyBodyRead
 	}
-	p := dst
+	if a.hold > 0 {
+		a.captureTail()
+	}
+	if a.tailN > len(dst) {
+		return Unit{}, fmt.Errorf("%w: unit buffer %d bytes, tail %d", errHoldbackBuffer, len(dst), a.tailN)
+	}
+	if len(dst)-a.tailN == 0 {
+		return Unit{}, fmt.Errorf("%w: no room after the %d-byte tail", errHoldbackBuffer, a.tailN)
+	}
+	copy(dst[:a.tailN], a.tail[:a.tailN])
+	p := dst[a.tailN:]
 	if int64(len(p)) > a.left {
 		p = p[:a.left]
 	}
@@ -253,7 +294,7 @@ func (a *framedAdapter) Next(dst []byte) (Unit, error) {
 		return Unit{Wire: a.lastWire, Payload: a.lastPay, Flags: flags}, nil
 	}
 	a.left -= int64(n)
-	unit := dst[:n]
+	unit := dst[:a.tailN+n]
 	a.lastWire, a.lastPay = unit, unit
 	flags := abi4.Flags(0)
 	if !a.started {
@@ -270,11 +311,24 @@ func (a *framedAdapter) Next(dst []byte) (Unit, error) {
 	return Unit{Wire: unit, Payload: unit, Flags: flags}, nil
 }
 
-// Confirmed reports the whole unit: identity framing has no withheld tail.
-func (a *framedAdapter) Confirmed() int { return len(a.lastWire) }
+// Confirmed reports the prefix of the last unit that may be forwarded.
+// Identity framing with holdback withholds the trailing hold bytes until the
+// last unit of the message arrives; the final unit confirms its whole length,
+// so the tail is released only after the guest has seen it with FlagLast.
+func (a *framedAdapter) Confirmed() int {
+	if a.hold == 0 || a.left == 0 {
+		return len(a.lastWire)
+	}
+	if n := len(a.lastWire) - a.hold; n > 0 {
+		return n
+	}
+	return 0
+}
 
 // FreshMapping returns the identity mapping of the last payload: a framed unit
 // carries its payload at wire offset zero with no framing bytes around it.
+// With holdback the payload starts with the tail prepended to the fresh read,
+// so a span may cover bytes withheld from the previous unit.
 func (a *framedAdapter) FreshMapping() []framer.WireSpan {
 	if len(a.lastPay) == 0 {
 		return nil
@@ -283,7 +337,9 @@ func (a *framedAdapter) FreshMapping() []framer.WireSpan {
 	return a.mapping[:1]
 }
 
-// Replace copies a same-length replacement into the last unit in place.
+// Replace copies a same-length replacement into the last unit in place. With
+// holdback the replacement covers the prepended tail too, so the next unit
+// starts with the replaced bytes.
 func (a *framedAdapter) Replace(decision Decision) error {
 	if decision.BodyReplacePresent || len(decision.BodyReplace) != 0 {
 		return errBodyReplacePolicy

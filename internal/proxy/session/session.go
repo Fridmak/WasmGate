@@ -581,7 +581,7 @@ func (s *Session) bodyAdapter(inspect bool, head []byte, r *connReader, f framer
 			if s.o.BodyMode == BodyBuffered {
 				return newBufferedAdapter(head, r, f, s.o.MaxBufferedBody)
 			}
-			return newFramedAdapter(r, f, s.limits(), mutate)
+			return newFramedAdapter(r, f, s.limits(), mutate, 0)
 		}
 		return newHeadOnlyAdapter(r, f, s.limits())
 	case framer.Chunked:

@@ -459,7 +459,7 @@ func TestNewRedactValidation(t *testing.T) {
 func TestAdaptersFreshMapping(t *testing.T) {
 	t.Run("framed", func(t *testing.T) {
 		a, err := newFramedAdapter(newConnReader(bytes.NewReader([]byte("hello")), nil, nil),
-			framer.Framing{Kind: framer.Identity, Length: 5}, framer.Limits{MaxBody: 16}, false)
+			framer.Framing{Kind: framer.Identity, Length: 5}, framer.Limits{MaxBody: 16}, false, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
