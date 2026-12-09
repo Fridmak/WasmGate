@@ -223,6 +223,12 @@ type PluginConfig struct {
 	// decode accepts Transfer-Encoding: chunked and inspects the decoded
 	// payload while forwarding the original wire bytes. http only.
 	Chunked string `yaml:"chunked"`
+	// HeaderOps permits a guest to return OUT section 10 mask and drop
+	// operations on request and response heads. It requires data_mode http and
+	// head_policy each; the one-head compatibility path has no per-message
+	// rebuild. The kernel refuses mask and drop of the framing and hop-by-hop
+	// names. false (the default) disables the section.
+	HeaderOps bool `yaml:"header_ops"`
 	// SSE selects text/event-stream handling: "body" (default) or "events".
 	// events dispatches one phase 6 event per event and requires a guest with
 	// CapSSEEvents. http only; excludes body_mode buffered and
@@ -437,6 +443,14 @@ func (l *ListenerConfig) Validate() error {
 			}
 		default:
 			return errors.New("plugin.route_pools requires data_mode once, headers or http with head_policy first")
+		}
+	}
+	if l.Plugin.HeaderOps {
+		if l.Plugin.DataMode != DataModeHTTP {
+			return errors.New("plugin.header_ops requires plugin.data_mode http")
+		}
+		if l.Plugin.HeadPolicy != HeadPolicyEach {
+			return errors.New("plugin.header_ops requires plugin.head_policy each: the one-head path has no per-message rebuild")
 		}
 	}
 	switch l.Plugin.BodyPolicy {

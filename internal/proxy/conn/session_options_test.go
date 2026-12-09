@@ -26,6 +26,24 @@ func TestSessionOptionsHoldback(t *testing.T) {
 	}
 }
 
+// TestSessionOptionsHeaderOps pins the pipeline-to-session header-ops mapping.
+// The session refuses header ops without head_policy each, so the pipeline
+// value is copied without further resolution.
+func TestSessionOptionsHeaderOps(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		rl := pruntime.ResolvedListener{
+			Cfg: config.ListenerConfig{Plugin: config.PluginConfig{
+				BodyPolicy: config.BodyPolicyRequest,
+				HeadPolicy: config.HeadPolicyEach,
+			}},
+			Pipeline: pruntime.PluginPipeline{HeadPolicy: session.HeadEach, HeaderOps: on},
+		}
+		if got := sessionOptions(rl).HeaderOps; got != on {
+			t.Fatalf("header ops = %v, want %v", got, on)
+		}
+	}
+}
+
 // TestSessionOptionsMutation pins the config-to-session mutation mapping. The
 // body policy is present in every case because both replace and redact require
 // it.

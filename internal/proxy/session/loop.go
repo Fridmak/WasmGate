@@ -62,7 +62,7 @@ func (s *Session) Run(ctx context.Context, pre Preread, client, server net.Conn)
 	if !s.ready {
 		return Result{}, errors.New("proxy: session request was not prepared")
 	}
-	if pre.headLen != len(s.first.head) {
+	if pre.headLen != s.first.headLen {
 		return Result{}, errors.New("proxy: preread head does not match the prepared request")
 	}
 	if s.firstMode() && len(pre.prefix)-pre.headLen != s.first.bodyLen {
@@ -147,7 +147,7 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 				s.metrics.HeaderIncomplete()
 				return fmt.Errorf("%w: request head: %v", framer.ErrFraming, err)
 			}
-			nextHeadReq, f, verdict, err := s.prepareHead(ctx, h, false)
+			nextHeadReq, nextHead, f, verdict, err := s.prepareHead(ctx, h, false)
 			if err != nil {
 				s.metrics.RejectPlugin()
 				return err
@@ -156,7 +156,7 @@ func (r *run) request(ctx context.Context, exCh chan<- *exchange) error {
 				s.metrics.RejectPlugin()
 				return errDenied
 			}
-			head, headReq, framing = h, nextHeadReq, f
+			head, headReq, framing = nextHead, nextHeadReq, f
 		}
 		first = false
 		// A framed request head is written before the exchange is announced,
@@ -311,12 +311,12 @@ func (r *run) responseExchange(ctx context.Context, ex *exchange, rd *connReader
 		s.metrics.HeaderIncomplete()
 		return false, fmt.Errorf("%w: response head: %v", framer.ErrFraming, err)
 	}
-	f, err := s.prepareResponse(ctx, head, ex.headReq)
+	outHead, f, err := s.prepareResponse(ctx, head, ex.headReq)
 	if err != nil {
 		s.metrics.RejectPlugin()
 		return false, err
 	}
-	if err := s.relayBody(ctx, dirResponse, nil, head, false, rd, f, r.client, buf, &r.rx, r.touch); err != nil {
+	if err := s.relayBody(ctx, dirResponse, nil, outHead, false, rd, f, r.client, buf, &r.rx, r.touch); err != nil {
 		s.metrics.RejectPlugin()
 		return false, err
 	}
@@ -342,7 +342,7 @@ func (r *run) responseExchangeFirst(ctx context.Context, ex *exchange, rd *connR
 	// message and are inspected as one block before anything is written.
 	tail := rd.pending
 	rd.pending = nil
-	f, err := s.prepareResponse(ctx, head, ex.headReq)
+	outHead, f, err := s.prepareResponse(ctx, head, ex.headReq)
 	if err != nil {
 		s.metrics.RejectPlugin()
 		return false, err
@@ -352,7 +352,7 @@ func (r *run) responseExchangeFirst(ctx context.Context, ex *exchange, rd *connR
 		s.metrics.RejectPlugin()
 		return false, err
 	}
-	if err := writeAll(r.client, head, &r.rx, r.touch); err != nil {
+	if err := writeAll(r.client, outHead, &r.rx, r.touch); err != nil {
 		return false, err
 	}
 	if len(tail) > 0 {
@@ -374,29 +374,31 @@ func (r *run) responseExchangeFirst(ctx context.Context, ex *exchange, rd *connR
 }
 
 // prepareResponse parses one response head and dispatches its head event when
-// the plan asks for it.
-func (s *Session) prepareResponse(ctx context.Context, head []byte, headReq bool) (framer.Framing, error) {
+// the plan asks for it. It returns the head to forward: the input head, or the
+// head rebuilt by header ops. Framing is derived from the input head because
+// header ops never touch the framing names.
+func (s *Session) prepareResponse(ctx context.Context, head []byte, headReq bool) (outHead []byte, f framer.Framing, err error) {
 	var index [abi4.DefaultHeaderIndexCap]abi4.Ent
 	n, line, err := abi4.SplitResponseHeaders(head, index[:])
 	if err != nil {
-		return framer.Framing{}, err
+		return nil, framer.Framing{}, err
 	}
 	status, _ := strconv.Atoi(string(head[line.PathOff : line.PathOff+uint32(line.PathLen)]))
-	f, err := framer.ResponseFraming(head, index[:n], status, headReq, s.limits())
+	f, err = framer.ResponseFraming(head, index[:n], status, headReq, s.limits())
 	if err != nil {
-		return framer.Framing{}, err
+		return nil, framer.Framing{}, err
 	}
 	if !s.eng.Plan().Has(abi4.PhaseResponseHeaders) {
-		return f, nil
+		return head, f, nil
 	}
-	verdict, err := s.inspectHead(ctx, dirResponse, abi4.PhaseResponseHeaders, head, index[:n], &line, abi4.PreDialMeta{}, false)
+	verdict, out, err := s.inspectHead(ctx, dirResponse, abi4.PhaseResponseHeaders, head, index[:n], &line, abi4.PreDialMeta{}, false)
 	if err != nil {
-		return framer.Framing{}, err
+		return nil, framer.Framing{}, err
 	}
 	if verdict != abi4.VerdictAllow {
-		return framer.Framing{}, errDenied
+		return nil, framer.Framing{}, errDenied
 	}
-	return f, nil
+	return out, f, nil
 }
 
 // relayBody forwards one message head and body. A unit is written only after

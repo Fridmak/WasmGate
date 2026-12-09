@@ -15,6 +15,7 @@ import (
 	"wasmgate/internal/observe"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/proxy/framer"
+	"wasmgate/internal/proxy/redact"
 	"wasmgate/internal/proxy/relay"
 )
 
@@ -101,6 +102,11 @@ const (
 type Options struct {
 	// HeadPolicy selects first-only or per-message head inspection.
 	HeadPolicy HeadPolicy
+	// HeaderOps applies OUT section 10 mask and drop operations to request and
+	// response heads. It is resolved from header_ops and requires HeadEach:
+	// the one-head compatibility path has no per-message rebuild. An operation
+	// that is not enabled is refused instead of silently dropped.
+	HeaderOps bool
 	// StateScope selects the state lifetime; StatePinned only supports
 	// ScopeConnection.
 	StateScope StateScope
@@ -284,6 +290,8 @@ type BodyAdapter interface {
 
 var (
 	errHeaderMutation   = errors.New("proxy: header mutations are not supported")
+	errHeaderOpsPolicy  = errors.New("proxy: header ops are not enabled for this listener")
+	errHeaderOpsFirst   = errors.New("proxy: header ops require head_policy each")
 	errDenied           = errors.New("proxy: message rejected by wasm on_event hook")
 	errEventEffects     = errors.New("proxy: effects are not enabled for this event")
 	errPinnedModel      = errors.New("proxy: state_model pinned requires a pinning engine")
@@ -321,7 +329,10 @@ type Session struct {
 }
 
 type firstRequest struct {
-	head    []byte
+	head []byte
+	// headLen is the length of the inspected head in the preread prefix. It
+	// differs from len(head) when a drop operation rebuilt the forwarded head.
+	headLen int
 	headReq bool
 	framing framer.Framing
 	// bodyLen is the number of request body bytes that PrepareRequest already
@@ -340,6 +351,9 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 	}
 	if o.HeadPolicy != HeadFirst && o.HeadPolicy != HeadEach {
 		return nil, fmt.Errorf("proxy: invalid head policy %d", o.HeadPolicy)
+	}
+	if o.HeaderOps && o.HeadPolicy != HeadEach {
+		return nil, errHeaderOpsFirst
 	}
 	if o.StateScope != ScopeMessage && o.StateScope != ScopeConnection {
 		return nil, fmt.Errorf("proxy: invalid state scope %d", o.StateScope)
@@ -468,7 +482,7 @@ func (s *Session) PrepareRequest(ctx context.Context, head, body []byte) (abi4.V
 	if s.ready {
 		return abi4.VerdictDeny, errors.New("proxy: request already prepared")
 	}
-	headReq, f, verdict, err := s.prepareHead(ctx, head, true)
+	headReq, outHead, f, verdict, err := s.prepareHead(ctx, head, true)
 	if err != nil {
 		return abi4.VerdictDeny, err
 	}
@@ -479,7 +493,7 @@ func (s *Session) PrepareRequest(ctx context.Context, head, body []byte) (abi4.V
 		}
 		bodyLen = len(body)
 	}
-	s.first = firstRequest{head: append([]byte(nil), head...), headReq: headReq, framing: f, bodyLen: bodyLen}
+	s.first = firstRequest{head: append([]byte(nil), outHead...), headLen: len(head), headReq: headReq, framing: f, bodyLen: bodyLen}
 	s.ready = true
 	return verdict, nil
 }
@@ -489,14 +503,14 @@ func (s *Session) PrepareRequest(ctx context.Context, head, body []byte) (abi4.V
 // connection is handed to relay.Join after the head, so no state slot or pinned
 // guest instance may be reserved.
 //
-// The event is read-only: state and mutation effects are refused, matching the
-// one-head entry point that has no policy to apply them.
+// The event is read-only: state, mutation and header ops are refused, matching
+// the one-head entry point that has no policy to apply them.
 func InspectFirstHead(ctx context.Context, eng Engine, o Options, connID uint64, head []byte, meta abi4.PreDialMeta, metrics *observe.Metrics) (abi4.Verdict, error) {
 	if eng == nil {
 		return abi4.VerdictDeny, errors.New("proxy: head inspection requires an engine")
 	}
-	if o.HeadPolicy != HeadFirst || o.Body != BodyNone || o.Mutation != MutationNone {
-		return abi4.VerdictDeny, errors.New("proxy: head inspection requires head_policy first and no body policy")
+	if o.HeadPolicy != HeadFirst || o.Body != BodyNone || o.Mutation != MutationNone || o.HeaderOps {
+		return abi4.VerdictDeny, errors.New("proxy: head inspection requires head_policy first, no body policy and no header ops")
 	}
 	s := &Session{eng: eng, call: eng, o: o, connID: connID, metrics: metrics, pre: meta}
 	var index [abi4.DefaultHeaderIndexCap]abi4.Ent
@@ -504,7 +518,8 @@ func InspectFirstHead(ctx context.Context, eng Engine, o Options, connID uint64,
 	if err != nil {
 		return abi4.VerdictDeny, err
 	}
-	return s.inspectHead(ctx, dirRequest, abi4.PhaseRequestHeaders, head, index[:n], &line, meta, true)
+	verdict, _, err := s.inspectHead(ctx, dirRequest, abi4.PhaseRequestHeaders, head, index[:n], &line, meta, true)
+	return verdict, err
 }
 
 // firstMode reports whether the session runs the one-exchange compatibility
@@ -533,29 +548,31 @@ func (s *Session) Close() error {
 
 // prepareHead parses one request head, derives its framing and dispatches the
 // request-header event. first selects the pre-dial metadata and the one
-// allowed route verdict.
-func (s *Session) prepareHead(ctx context.Context, head []byte, first bool) (headReq bool, f framer.Framing, verdict abi4.Verdict, err error) {
+// allowed route verdict. outHead is the head to forward: the input head, or the
+// head rebuilt by the header ops of the event. Framing is derived from the
+// input head because header ops never touch the framing names.
+func (s *Session) prepareHead(ctx context.Context, head []byte, first bool) (headReq bool, outHead []byte, f framer.Framing, verdict abi4.Verdict, err error) {
 	var index [abi4.DefaultHeaderIndexCap]abi4.Ent
 	n, line, err := abi4.SplitHeaders(head, index[:])
 	if err != nil {
-		return false, framer.Framing{}, abi4.VerdictDeny, err
+		return false, nil, framer.Framing{}, abi4.VerdictDeny, err
 	}
 	if string(head[:line.MethodLen]) == "CONNECT" {
-		return false, framer.Framing{}, abi4.VerdictDeny, fmt.Errorf("%w: CONNECT is not supported", framer.ErrFraming)
+		return false, nil, framer.Framing{}, abi4.VerdictDeny, fmt.Errorf("%w: CONNECT is not supported", framer.ErrFraming)
 	}
 	f, err = framer.RequestFraming(head, index[:n], s.limits())
 	if err != nil {
-		return false, framer.Framing{}, abi4.VerdictDeny, err
+		return false, nil, framer.Framing{}, abi4.VerdictDeny, err
 	}
 	meta := abi4.PreDialMeta{}
 	if first {
 		meta = s.pre
 	}
-	verdict, err = s.inspectHead(ctx, dirRequest, abi4.PhaseRequestHeaders, head, index[:n], &line, meta, false)
+	verdict, outHead, err = s.inspectHead(ctx, dirRequest, abi4.PhaseRequestHeaders, head, index[:n], &line, meta, false)
 	if err != nil {
-		return false, framer.Framing{}, abi4.VerdictDeny, err
+		return false, nil, framer.Framing{}, abi4.VerdictDeny, err
 	}
-	return string(head[:line.MethodLen]) == "HEAD", f, verdict, nil
+	return string(head[:line.MethodLen]) == "HEAD", outHead, f, verdict, nil
 }
 
 // limits returns the framing bounds and the framing policy shared by both
@@ -571,12 +588,17 @@ func (s *Session) limits() framer.Limits {
 	}
 }
 
-// inspectHead dispatches one head event, refuses header mutation and commits
-// returned state on allow. Header ops are a later phase; silently dropping an
-// OUT mutation would let a guest believe it rewrote the head. readOnly refuses
+// inspectHead dispatches one head event, refuses header mutation, applies the
+// returned header ops and commits returned state on allow. Header ops that the
+// listener did not enable are refused instead of dropped: a guest that believes
+// it rewrote the head must never see the original forwarded. readOnly refuses
 // every effect, matching the opaque/one-head entry points that have no policy
 // to apply it.
-func (s *Session) inspectHead(ctx context.Context, dir direction, phase abi4.Phase, block []byte, index []abi4.Ent, line *abi4.StartLine, meta abi4.PreDialMeta, readOnly bool) (abi4.Verdict, error) {
+//
+// It returns the verdict and the head to forward: the input head unchanged, or
+// a rebuilt head when the event carried header ops. State is committed only
+// after a successful rebuild.
+func (s *Session) inspectHead(ctx context.Context, dir direction, phase abi4.Phase, block []byte, index []abi4.Ent, line *abi4.StartLine, meta abi4.PreDialMeta, readOnly bool) (abi4.Verdict, []byte, error) {
 	s.states.begin(dir)
 	r, err := s.call.OnEventResult(ctx, s.connID, phase, abi4.FlagFirst|abi4.FlagLast, abi4.Event{
 		Block: meta.Block(block), Index: index, Start: line,
@@ -584,23 +606,33 @@ func (s *Session) inspectHead(ctx context.Context, dir direction, phase abi4.Pha
 	})
 	if err != nil {
 		s.metrics.PluginDiscard()
-		return abi4.VerdictDeny, err
+		return abi4.VerdictDeny, nil, err
 	}
 	if readOnly {
-		if r.MutationPresent || r.StatePresent {
-			return abi4.VerdictDeny, errEventEffects
+		if r.MutationPresent || r.StatePresent || r.HeaderOpsPresent {
+			return abi4.VerdictDeny, nil, errEventEffects
 		}
-		return r.Verdict, nil
+		return r.Verdict, block, nil
 	}
 	if r.MutationPresent {
-		return abi4.VerdictDeny, errHeaderMutation
+		return abi4.VerdictDeny, nil, errHeaderMutation
+	}
+	out := block
+	if r.HeaderOpsPresent {
+		if !s.o.HeaderOps {
+			return abi4.VerdictDeny, nil, errHeaderOpsPolicy
+		}
+		out, err = redact.ApplyHeaderOps(block, index, r.HeaderOps, dir == dirRequest)
+		if err != nil {
+			return abi4.VerdictDeny, nil, err
+		}
 	}
 	if r.StatePresent {
 		if err := s.states.commit(dir, r.State); err != nil {
-			return abi4.VerdictDeny, err
+			return abi4.VerdictDeny, nil, err
 		}
 	}
-	return r.Verdict, nil
+	return r.Verdict, out, nil
 }
 
 // bodyAdapter builds the adapter for one direction. Inspected directions use

@@ -527,6 +527,91 @@ func TestResolveRedactPipeline(t *testing.T) {
 	}
 }
 
+// TestResolveHeaderOpsPipeline covers the registry-side mapping and fail-fast
+// rules for header_ops, including a programmatic config without Validate.
+func TestResolveHeaderOpsPipeline(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*config.PluginConfig)
+		want    bool
+		wantErr bool
+	}{
+		{name: "disabled", mutate: func(pc *config.PluginConfig) {}},
+		{name: "enabled", mutate: func(pc *config.PluginConfig) {
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.HeaderOps = true
+		}, want: true},
+		{name: "with body", mutate: func(pc *config.PluginConfig) {
+			pc.HeadPolicy = config.HeadPolicyEach
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.HeaderOps = true
+		}, want: true},
+		{name: "head first", mutate: func(pc *config.PluginConfig) { pc.HeaderOps = true }, wantErr: true},
+		{name: "head empty", mutate: func(pc *config.PluginConfig) {
+			pc.HeaderOps = true
+		}, wantErr: true},
+		{name: "headers mode", mutate: func(pc *config.PluginConfig) {
+			pc.DataMode = config.DataModeHeaders
+			pc.HeaderOps = true
+		}, wantErr: true},
+		{name: "once mode", mutate: func(pc *config.PluginConfig) {
+			pc.DataMode = config.DataModeOnce
+			pc.HeaderOps = true
+		}, wantErr: true},
+		{name: "stream mode", mutate: func(pc *config.PluginConfig) {
+			pc.DataMode = config.DataModeStream
+			pc.HeaderOps = true
+		}, wantErr: true},
+		{name: "lifecycle mode", mutate: func(pc *config.PluginConfig) {
+			pc.DataMode = ""
+			pc.HeaderOps = true
+		}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			tc.mutate(&pc)
+			pipeline, opts, err := resolvePluginPlan(pc)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolve accepted %+v (pipeline %+v)", pc, pipeline)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if pipeline.HeaderOps != tc.want {
+				t.Fatalf("pipeline header ops = %v, want %v", pipeline.HeaderOps, tc.want)
+			}
+			if opts.AllowHeaderOps != tc.want {
+				t.Fatalf("AllowHeaderOps = %v, want %v", opts.AllowHeaderOps, tc.want)
+			}
+			if got := opts.RequiredCaps.Has(abi4.CapHeaderOps); got != tc.want {
+				t.Fatalf("required CapHeaderOps = %v, want %v (caps %#x)", got, tc.want, opts.RequiredCaps)
+			}
+		})
+	}
+}
+
+// TestSamePluginConfigHeaderOps pins that a changed header_ops key forces a new
+// cached engine instead of reusing one built with a different policy.
+func TestSamePluginConfigHeaderOps(t *testing.T) {
+	base := config.PluginConfig{
+		Path:       "plugin.wasm",
+		DataMode:   config.DataModeHTTP,
+		HeadPolicy: config.HeadPolicyEach,
+		Timeout:    time.Second,
+	}
+	other := base
+	other.HeaderOps = true
+	if samePluginConfig(base, other) {
+		t.Fatal("header_ops change was treated as the same plugin configuration")
+	}
+	if !samePluginConfig(base, base) {
+		t.Fatal("identical plugin configurations were treated as different")
+	}
+}
+
 // TestResolveChunkedAndSSE covers the registry-side mapping and fail-fast rules
 // for the chunked and sse keys, including a programmatic config without
 // Validate.

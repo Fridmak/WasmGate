@@ -101,6 +101,10 @@ type PluginPipeline struct {
 	HeadPolicy session.HeadPolicy
 	StateScope session.StateScope
 	StateModel session.StateModel
+	// HeaderOps permits OUT section 10 mask and drop operations on request and
+	// response heads. It is resolved from header_ops and requires data_mode
+	// http with head_policy each.
+	HeaderOps bool
 }
 
 func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, error) {
@@ -131,6 +135,17 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		opts.RoutePools = len(pc.RoutePools)
 	case len(pc.RoutePools) != 0:
 		return p, opts, errors.New("route_pools requires data_mode once, headers or http with head_policy first")
+	}
+	if pc.HeaderOps {
+		if p.Mode != PluginHTTP {
+			return p, opts, errors.New("header_ops requires data_mode http")
+		}
+		if p.HeadPolicy != session.HeadEach {
+			return p, opts, errors.New("header_ops requires head_policy each")
+		}
+		p.HeaderOps = true
+		opts.AllowHeaderOps = true
+		opts.RequiredCaps |= abi4.CapHeaderOps
 	}
 	switch pc.Chunked {
 	case "", config.ChunkedReject:
@@ -424,6 +439,7 @@ func samePluginConfig(a, b config.PluginConfig) bool {
 		a.HoldbackBytes == b.HoldbackBytes &&
 		a.Chunked == b.Chunked &&
 		a.SSE == b.SSE &&
+		a.HeaderOps == b.HeaderOps &&
 		a.HookBudgetPerConn == b.HookBudgetPerConn &&
 		a.HookBudgetPerSecond == b.HookBudgetPerSecond &&
 		slices.Equal(a.RoutePools, b.RoutePools) &&

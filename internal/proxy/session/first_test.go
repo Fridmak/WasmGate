@@ -49,7 +49,7 @@ func TestFirstResponseBodyFraming(t *testing.T) {
 		{name: "no content with length", head: "204 No Content\r\nContent-Length: 0\r\n", invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, err := s.prepareResponse(context.Background(), []byte("HTTP/1.1 "+tc.head+fields+"\r\n"), tc.headMethod)
+			_, f, err := s.prepareResponse(context.Background(), []byte("HTTP/1.1 "+tc.head+fields+"\r\n"), tc.headMethod)
 			if (err != nil) != tc.invalid || (!tc.invalid && f.Length != tc.length) {
 				t.Fatalf("response length = (%d, %v)", f.Length, err)
 			}
@@ -70,13 +70,13 @@ func TestFirstBodyLengthLimit(t *testing.T) {
 	}
 
 	s = newTestSession(t, eng, o)
-	if _, err := s.prepareResponse(context.Background(),
+	if _, _, err := s.prepareResponse(context.Background(),
 		[]byte("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n"), false); !errors.Is(err, framer.ErrTooLarge) {
 		t.Fatalf("oversized response = %v, want %v", err, framer.ErrTooLarge)
 	}
 
 	s = newTestSession(t, eng, o)
-	f, err := s.prepareResponse(context.Background(),
+	_, f, err := s.prepareResponse(context.Background(),
 		[]byte("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"), false)
 	if err != nil {
 		t.Fatalf("boundary response: %v", err)
@@ -404,7 +404,7 @@ func TestSessionHandoffInspectsHeadWithoutFraming(t *testing.T) {
 }
 
 // TestSessionHandoffRefusesEffects pins the read-only contract of the handoff
-// head: a guest that returns state or mutation is denied.
+// head: a guest that returns state, mutation or header ops is denied.
 func TestSessionHandoffRefusesEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -412,12 +412,13 @@ func TestSessionHandoffRefusesEffects(t *testing.T) {
 	}{
 		{"state", abi4.EventResult{Verdict: abi4.VerdictAllow, State: []byte("x"), StatePresent: true}},
 		{"mutation", abi4.EventResult{Verdict: abi4.VerdictAllow, Mutation: []byte("x"), MutationPresent: true}},
+		{"header ops", abi4.EventResult{Verdict: abi4.VerdictAllow, HeaderOps: []byte{2, 0, 0, 0}, HeaderOpsPresent: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eng := &fakeEngine{plan: abi4.InspectRequestHeaders}
 			eng.handle = func(fakeCall) (abi4.EventResult, error) { return tc.result, nil }
 			verdict, err := InspectFirstHead(context.Background(), eng, Options{HeadPolicy: HeadFirst}, 1,
-				[]byte("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"), abi4.PreDialMeta{}, nil)
+				[]byte("GET / HTTP/1.1\r\nHost: example.test\r\nX-Test: yes\r\n\r\n"), abi4.PreDialMeta{}, nil)
 			if !errors.Is(err, errEventEffects) || verdict != abi4.VerdictDeny {
 				t.Fatalf("handoff = (%d, %v), want an effect refusal", verdict, err)
 			}
@@ -454,7 +455,7 @@ func TestPreDialMetaDoesNotAffectFraming(t *testing.T) {
 	}
 
 	respHead := []byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-	f, err := s.prepareResponse(context.Background(), respHead, false)
+	_, f, err := s.prepareResponse(context.Background(), respHead, false)
 	if err != nil {
 		t.Fatalf("prepareResponse: %v", err)
 	}
