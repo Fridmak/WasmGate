@@ -69,7 +69,8 @@ docker compose -f ... --profile dp up -d data-plane
 
 ## Not covered
 
-- SSE event phase: no reference guest declares `CapSSEEvents` yet.
+- SSE event phase: `sse_guard` and its fixtures cover phase 6; this matrix
+  does not run an SSE backend.
 - HTTP/2 inspection: by design only a transparent relay, and this stack does
   not negotiate h2.
 - Budget and accept-rate behaviour under load: the configuration is validated,

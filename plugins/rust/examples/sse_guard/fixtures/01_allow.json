@@ -1,0 +1,8 @@
+{
+  "name": "allow-data-event",
+  "phase": "sse_event",
+  "block": "ZGF0YTogaGVsbG8KCg==",
+  "expect": {
+    "verdict": "allow"
+  }
+}

@@ -66,6 +66,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sse_guard"
+version = "0.1.0"
+dependencies = [
+ "wg-sdk",
+]
+
+[[package]]
 name = "stream_guard"
 version = "0.1.0"
 dependencies = [

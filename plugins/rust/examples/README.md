@@ -19,6 +19,7 @@ They are examples, not a production authentication or WAF boundary.
 | `protocol_router` | `once` | First-read classification to `[tls, http, ssh, postgres, redis]` |
 | `redis_guard` | `stream` | Inspect the first command in a client chunk, not a complete Redis ACL |
 | `stream_guard` | `stream` | Read-only byte signature inspection, no reassembly |
+| `sse_guard` | `http`, `sse: events` | Event-aligned phase 6 allow/deny |
 | `secret_redact` | `http`, `body_policy: both`, `body_mode: buffered`, `mutation_policy: redact`, optionally `header_ops: true` | Name declared JSON string fields for span masking in a whole message on `wg-sdk`, and mask the first `Authorization` head through a header op |
 
 `http_body_guard` replaces ASCII digits with `*` only in an identity-encoded,

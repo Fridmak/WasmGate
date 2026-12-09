@@ -1,0 +1,8 @@
+{
+  "name": "deny-blocked-event",
+  "phase": "sse_event",
+  "block": "ZXZlbnQ6IGJsb2NrZWQKZGF0YTogeAoK",
+  "expect": {
+    "verdict": "deny"
+  }
+}
