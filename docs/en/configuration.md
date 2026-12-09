@@ -85,10 +85,12 @@ on reload, so a reload does not reset its balance.
 | `inspect_timeout` | `3s` | `headers` and `http`: total deadline for one head. In `http` mode it starts at the head's first byte, so an idle keep-alive connection is not cut by it |
 | `route_pools` | empty | Pools selectable by a v4 `on_event` return value `2..N`; supported for `once`, `headers`, and `http` with `head_policy: first`; rejected for `stream` and for `head_policy: each` |
 | `body_policy` | empty | `request`, `response` or `both`; frames `headers` mode as one HTTP/1 exchange and `http` mode per message ([rules](plugins.md#http-body-policy)) |
-| `max_body_bytes` | `1048576` | Largest declared `Content-Length` accepted in either direction when `body_policy` is set; in `http` mode it bounds every framed message, whether or not a body policy inspects it, and is checked before the body is read |
+| `max_body_bytes` | `1048576` | Largest declared `Content-Length` accepted in either direction when `body_policy` is set; in `http` mode it bounds every framed message, whether or not a body policy inspects it, and for chunked bodies it bounds the decoded total; it is checked before the body is read. SSE events use the per-event unit bound instead of a cumulative limit |
 | `mutation_policy` | `none` | `replace` allows same-length body replacement; requires `body_policy` and a guest with `CapMutation` |
 | `body_mode` | `framed` | `framed` streams bounded body units and forwards each after its own verdict. `buffered` holds one complete message body, dispatches one body event and accepts a whole-body replacement with a kernel-recomputed `Content-Length`; requires `body_policy` and a guest with `CapBodyReplace` |
 | `max_buffered_body` | `32768` | Buffered only: largest complete message body in either direction. The kernel also sizes the IN and OUT windows from it; a value that does not fit `max_memory_pages` is refused and the error names both numbers |
+| `chunked` | `reject` | `http` only: `reject` refuses `Transfer-Encoding: chunked`; `decode` accepts it, inspects the decoded payload and forwards the original wire bytes |
+| `sse` | `body` | `http` only: `body` treats a `text/event-stream` response as ordinary body bytes; `events` dispatches one phase 6 event per event and requires a guest with `CapSSEEvents`. Refused with `body_mode: buffered` and `mutation_policy: replace` |
 | `head_policy` | `first` | `http` only: `first` inspects one head and, without `body_policy`, hands the connection to the relay; `each` inspects every request head of the connection |
 | `state_scope` | `message` | `http` only: `message` resets a direction's state at each head; `connection` keeps it until the connection closes |
 | `state_model` | `envelope` | `http` only: `envelope` carries state in the ABI sections and returns the guest instance to the pool after every call; `pinned` keeps one guest instance per connection and requires `state_scope: connection` |
@@ -106,18 +108,19 @@ It does not use `splice` after the first head: every request and response head
 is parsed, bodies are framed, and the connection runs through one session with
 at most one request in flight. Without `body_policy` the bodies are forwarded
 uninspected but still framed, so the next message starts at the correct byte.
-Exact `Content-Length` framing is required; `Transfer-Encoding`, upgrades,
-CONNECT, `Expect`, informational responses and close-delimited response bodies
-are refused and close the connection. Pipelined request bytes are held until
-the previous response is forwarded. `head_policy: first` without `body_policy`
-inspects one head and then hands the connection to the opaque relay, so the
-splice fast path remains available. `route_pools` is refused with
-`head_policy: each`; `state_model: pinned` requires `state_scope: connection`.
+Exact `Content-Length` framing is required; `Transfer-Encoding: chunked` is
+accepted only with `chunked: decode`. Upgrades, CONNECT, `Expect`,
+informational responses and close-delimited response bodies are refused and
+close the connection. Pipelined request bytes are held until the previous
+response is forwarded. `head_policy: first` without `body_policy` inspects one
+head and then hands the connection to the opaque relay, so the splice fast path
+remains available. `route_pools` is refused with `head_policy: each`;
+`state_model: pinned` requires `state_scope: connection`.
 
 `body_mode: buffered` requires `body_policy` and is refused with
-`mutation_policy: replace`. It is also exclusive with `overlap_bytes > 0`,
-`holdback_bytes > 0`, `chunked: decode` and `sse: events`; those four keys are
-not part of this release, so they cannot be configured at all.
+`mutation_policy: replace`. It is also exclusive with `chunked: decode` and
+`sse: events`; `overlap_bytes` and `holdback_bytes` are not part of this release
+and cannot be configured.
 `max_buffered_body` is accepted only with `buffered` and defaults to 32 KiB. The guest must export windows large enough
 for the derived IN and OUT envelopes (`wg_buf_len >= inCap + outCap`,
 `wg_out_len >= outCap`); use the Rust SDK's `wg_v4_plugin_window!` for a
@@ -131,8 +134,9 @@ For every `data_mode` the module must export the ABI v4 surface
 `on_accept`/`on_close`/`on_close_ex`. Legacy ABI v3 modules are rejected at
 snapshot load.
 
-The proxy supports only unambiguous `Content-Length` framing.
-`Transfer-Encoding` and duplicate/invalid `Content-Length` are rejected before
+The proxy supports unambiguous `Content-Length` framing and, with
+`chunked: decode`, strict chunked framing. `Transfer-Encoding` together with
+`Content-Length`, and duplicate or invalid `Content-Length`, are rejected before
 the upstream is used.
 A declared length above `max_body_bytes` is rejected before the body is read.
 

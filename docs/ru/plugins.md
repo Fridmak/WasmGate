@@ -113,9 +113,10 @@ plugin:
   требуется один корректный `Content-Length`, кроме HEAD и статусов 204,
   205 и 304. Длина в ответе на HEAD или в 304 относится к представлению, не
   к телу. `max_body_bytes` (по умолчанию 1 МиБ) ограничивает заявленную длину
-  в обоих направлениях и проверяется до чтения тела. `Transfer-Encoding`
-  (включая chunked), тело до EOF, CONNECT, апгрейды, `Expect` и промежуточные
-  ответы не поддерживаются.
+  в обоих направлениях и проверяется до чтения тела. Тело до EOF, CONNECT,
+  апгрейды, `Expect`, промежуточные ответы и неоднозначные длины не
+  поддерживаются. `Transfer-Encoding: chunked` принимается только с
+  `chunked: decode`.
 - Заголовки ответа удерживаются до проверки. `inspect_timeout` отсчитывается
   от первого байта ответа; чтобы ограничить ожидание молчащего бэкенда,
   задайте `idle_timeout`. Чтение, захватившее данные за границей тела,
@@ -141,6 +142,54 @@ plugin:
   одного соединения не читается другим; это инвариант, а не предупреждение.
   Глобальные переменные WASM не заменяют состояние соединения в режиме
   `envelope`: инстансы переиспользуются.
+
+## Chunked-тела и SSE-события
+
+`data_mode: http` принимает `Transfer-Encoding: chunked` только при
+`chunked: decode`; значение по умолчанию `reject` сохраняет прежний отказ.
+`chunked: decode` декодирует каждый чанк для инспекции, но пересылает исходные
+байты провода: строки размера чанка, CRLF и терминальный чанк не
+переписываются, поэтому замена той же длины правит только payload.
+Chunked-тело завершается событием `Last` нулевой длины с терминальным чанком.
+Грамматика строгая: chunk extensions, trailers, одиночный LF, больше 16
+hex-цифр и декодированное тело больше `max_body_bytes` — ошибки фрейминга;
+`Transfer-Encoding` вместе с `Content-Length` — тоже ошибка в обоих
+направлениях.
+
+```yaml
+plugin:
+  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  data_mode: http
+  head_policy: each
+  chunked: decode           # reject (по умолчанию) | decode
+  body_policy: both
+  hook_budget_per_conn: 250ms
+```
+
+`sse: events` выравнивает ответ `text/event-stream` по событиям: одно
+завершённое событие (заканчивается пустой строкой) — одно событие фазы 6, и
+гость должен объявить `CapSSEEvents`. Прокси пересылает событие N сразу, как
+только пришла его пустая строка, и не ждёт событие N+1. Событие больше границы
+юнита (32 КиБ) — ошибка фрейминга, событие никогда не разрезается. Событие
+может занимать несколько чанков и собирается до отправки.
+
+```yaml
+plugin:
+  path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+  data_mode: http
+  head_policy: each
+  sse: events               # body (по умолчанию) | events
+  hook_budget_per_conn: 250ms
+```
+
+`sse: events` требует `data_mode: http`, несовместим с `body_mode: buffered`
+и `mutation_policy: replace` и может сочетаться с `chunked: decode`; адаптер
+событий декодирует chunked SSE-тело даже при `chunked: reject`. Chunked
+SSE-поток завершается событием `Last` нулевой длины с терминальным чанком;
+поток с `Content-Length` помечает последнее событие `Last`. Незавершённый
+хвостовой ивент пересылается, но не отправляется в плагин. Листенер с
+`chunked: decode` или `sse: events` всегда работает через по-сообщенческий
+цикл сессии, даже с `head_policy: first`.
 
 ## Тела целиком в буферном режиме
 
@@ -172,11 +221,9 @@ plugin:
   framing через `Content-Length`; `Transfer-Encoding` отвергается до чтения
   тела.
 - У листенера ровно один механизм тела. `buffered` нельзя совмещать с
-  `overlap_bytes > 0`, `holdback_bytes > 0`, `chunked: decode`, `sse: events`
-  и `mutation_policy: replace`. Первых четырёх ключей в текущем релизе нет,
-  поэтому настроить их нельзя; `mutation_policy: replace` отклоняется при
-  выборе `buffered`. `max_buffered_body` принимается только вместе с
-  `buffered`.
+  `chunked: decode`, `sse: events` и `mutation_policy: replace`.
+  `overlap_bytes` и `holdback_bytes` в текущем релизе отсутствуют, настроить
+  их нельзя. `max_buffered_body` принимается только вместе с `buffered`.
 - Память ограничена на направление: `max_buffered_body` плюс один буфер
   замены. IN-окно — это большее из 40 КиБ (минимум для framed-заголовков) и
   `max_buffered_body + 4224`; OUT-окно равно `max_buffered_body + 4224`. Гость
@@ -225,7 +272,7 @@ wasmgate plugin new  my_guard --dir plugins
 ```
 
 `phase` обязательна и принимает значения `lifecycle`, `request_headers`,
-`request_body`, `response_headers`, `response_body` или `opaque`. Поля
+`request_body`, `response_headers`, `response_body`, `sse_event` или `opaque`. Поля
 `flags`, `state`, `conn` и `counters` опциональны. Для фикстуры
 `request_body` или `response_body`, проверяющей замену тела целиком, задайте
 `"body_replace": true`: раннер добавит план-бит `InspectBodyReplace` и примет
