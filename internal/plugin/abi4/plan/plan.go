@@ -199,11 +199,14 @@ const (
 	// kernel to mask in place. It applies to body events only and is never
 	// implied by a plan bit.
 	CapSpans Caps = 1 << 9
+	// CapHeaderOps declares OUT section 10, the header operations a guest asks
+	// the kernel to apply to one request or response head. It applies to head
+	// phases in http mode only and is never implied by a plan bit.
+	CapHeaderOps Caps = 1 << 10
 	// CapOverlap allows IN section 7, the already-seen body prefix prepended to
 	// a body event. It is opt-in through the listener's overlap_bytes key.
 	CapOverlap Caps = 1 << 11
 	// CapRateCounters enables IN section 8, the pre-dial rate-limiter snapshot.
-	// Bit 11 is CapOverlap; 10 stays reserved for header ops.
 	CapRateCounters Caps = 1 << 12
 	// CapSSEEvents enables phase 6, one event per text/event-stream event of
 	// the response body. The listener must also opt into sse: events.
@@ -217,11 +220,10 @@ const (
 
 // KnownCaps is every capability bit this kernel defines. Bits outside this set
 // are rejected at load: a guest must not declare a feature the kernel cannot
-// enforce. Bit 10 stays reserved for header ops until that capability is
-// defined.
+// enforce.
 const KnownCaps = CapBlob | CapHeaderIndex | CapStartLine | CapConnInfo |
 	CapStateIn | CapStateOut | CapOpaque | CapMutation | CapLifecycle |
-	CapSpans | CapOverlap | CapRateCounters | CapSSEEvents | CapBodyReplace
+	CapSpans | CapHeaderOps | CapOverlap | CapRateCounters | CapSSEEvents | CapBodyReplace
 
 // Has reports whether all bits in need are present.
 func (c Caps) Has(need Caps) bool { return c&need == need }

@@ -192,6 +192,16 @@ func TestOutputSpansRecordSize(t *testing.T) {
 	}
 }
 
+// TestOutputRejectsHeaderOps pins the fail-closed boundary before P4c.2: the
+// wire codec knows section 10, but ParseOutput must still reject it as an
+// unknown OUT kind until header ops are implemented.
+func TestOutputRejectsHeaderOps(t *testing.T) {
+	raw := rawOutputEnvelope(t, testSection{kind: wire.SectionHeaderOps, payload: []byte{0, 0, 0, 0}})
+	if _, err := ParseOutput(raw); !errors.Is(err, errOutputCorrupt) {
+		t.Fatalf("ParseOutput error = %v, want %v", err, errOutputCorrupt)
+	}
+}
+
 func TestOutputSpansEmptyIsPresent(t *testing.T) {
 	dst := make([]byte, 128)
 	n, err := WriteOutput(dst, Output{SpansPresent: true})

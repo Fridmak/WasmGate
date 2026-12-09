@@ -67,6 +67,7 @@ const (
 	CapSSEEvents    = plan.CapSSEEvents
 	CapBodyReplace  = plan.CapBodyReplace
 	CapSpans        = plan.CapSpans
+	CapHeaderOps    = plan.CapHeaderOps
 
 	// KnownCaps is every capability bit this kernel defines; unknown bits are
 	// rejected at load.

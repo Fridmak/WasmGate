@@ -21,6 +21,7 @@ const (
 	SectionOverlap     = 7
 	SectionCounters    = 8
 	SectionSpans       = 9
+	SectionHeaderOps   = 10
 	SectionBodyReplace = 11
 )
 
