@@ -8,10 +8,9 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# wg-common lives beside the reference guests in the WasmGate checkout. When
-# this project is not created under plugins/, point the path at
-# <checkout>/plugins/examples/common.
-wg-common = { path = "../examples/common" }
+# wg-sdk lives beside the reference guests in the WasmGate checkout. When this
+# project is not created under plugins/, point the path at <checkout>/plugins/sdk.
+wg-sdk = { path = "../sdk" }
 
 [profile.release]
 opt-level = "z"
