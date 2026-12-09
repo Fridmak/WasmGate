@@ -7,6 +7,7 @@
 //! | [`Out::state`] | 5 state | `CapStateOut` | state enabled |
 //! | [`Out::replace_same_len`] | 6 mutation | `CapMutation` | `mutation_policy: replace` |
 //! | [`Out::spans`] | 9 spans | `CapSpans` | `mutation_policy: redact` |
+//! | [`Out::header_ops`] | 10 header ops | `CapHeaderOps` | `header_ops: true` (http only) |
 //! | [`Out::replace`], [`Out::replace_body`], [`Out::rewrite_body`] | 11 body replace | `CapBodyReplace` | `body_mode: buffered` |
 //!
 //! A call rewrites the whole OUT window, so the last successful effect wins.
@@ -19,7 +20,7 @@ use core::ops::Range;
 use crate::caps;
 use crate::state::{State, StateError};
 use crate::verdict::Verdict;
-use wg_common::v4;
+use wg_common::v4::{self, HeaderOp};
 
 /// A failed effect write.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,6 +49,18 @@ pub enum OutError {
         len: usize,
         /// ABI length limit in bytes.
         max: usize,
+    },
+    /// The header-op list has more records than the ABI allows.
+    TooManyHeaderOps {
+        /// Requested record count.
+        count: usize,
+        /// ABI record limit.
+        max: usize,
+    },
+    /// A header operation code is neither mask nor drop.
+    UnknownHeaderOp {
+        /// Rejected operation code.
+        op: u8,
     },
     /// A same-length replacement changed the length.
     LengthMismatch {
@@ -296,10 +309,53 @@ impl<'a> Out<'a> {
                 mutation: None,
                 spans: Some(&records[..spans.len()]),
                 body_replace: None,
+                header_ops: None,
             },
         )
         .ok_or(OutError::WindowTooSmall {
             needed: encoded_len(spans.len() * 8),
+            capacity: self.window.len(),
+        })?;
+        *self.written = total;
+        Ok(())
+    }
+
+    /// Applies mask and drop operations to the current head through OUT
+    /// section 10.
+    ///
+    /// Requires `CapHeaderOps` and an `http` listener with `header_ops: true`.
+    /// `ops` addresses entries of the header index the event carries; at most
+    /// [`v4::MAX_HEADER_OPS`] records are allowed, and every record must name
+    /// [`v4::HEADER_OP_MASK`] or [`v4::HEADER_OP_DROP`]. An empty slice is a
+    /// present, empty section. The kernel validates header bounds and refuses
+    /// protected framing names; header ops cannot be combined with mutation,
+    /// spans or body replacement, and this method writes the section alone.
+    pub fn header_ops(&mut self, ops: &[HeaderOp]) -> Result<(), OutError> {
+        self.require(caps::HEADER_OPS)?;
+        if ops.len() > v4::MAX_HEADER_OPS {
+            return Err(OutError::TooManyHeaderOps {
+                count: ops.len(),
+                max: v4::MAX_HEADER_OPS,
+            });
+        }
+        if let Some(op) = ops
+            .iter()
+            .find(|op| op.op != v4::HEADER_OP_MASK && op.op != v4::HEADER_OP_DROP)
+        {
+            return Err(OutError::UnknownHeaderOp { op: op.op });
+        }
+        let total = v4::encode_output_ex(
+            &mut *self.window,
+            &v4::Effects {
+                state: None,
+                mutation: None,
+                spans: None,
+                body_replace: None,
+                header_ops: Some(ops),
+            },
+        )
+        .ok_or(OutError::WindowTooSmall {
+            needed: encoded_len(ops.len() * 4),
             capacity: self.window.len(),
         })?;
         *self.written = total;
@@ -664,6 +720,138 @@ mod tests {
         );
         drop(out);
         assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn header_ops_write_only_section_ten() {
+        let mut window = [0u8; 128];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"",
+            &mut window,
+            &mut scratch,
+            caps::HEADER_OPS,
+            &mut written,
+        );
+        out.header_ops(&[HeaderOp::mask(2), HeaderOp::drop(7)])
+            .unwrap();
+        let reported = out.written();
+        drop(out);
+        assert_eq!(written, encoded_len(8));
+        assert_eq!(reported, written);
+        assert_eq!(u16_at(&window, 12), 1);
+        let (kind, payload) = section(&window, 0);
+        assert_eq!(kind, 10);
+        assert_eq!(payload, &[1, 0, 2, 0, 2, 0, 7, 0]);
+    }
+
+    #[test]
+    fn header_ops_require_the_capability() {
+        let mut window = [0u8; 64];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(b"abc", &mut window, &mut scratch, caps::NONE, &mut written);
+        assert_eq!(
+            out.header_ops(&[HeaderOp::mask(0)]),
+            Err(OutError::MissingCap(caps::HEADER_OPS))
+        );
+        drop(out);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn header_ops_bound_the_record_count() {
+        let mut window = [0u8; 1024];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"",
+            &mut window,
+            &mut scratch,
+            caps::HEADER_OPS,
+            &mut written,
+        );
+        let ops = [HeaderOp::mask(0); 129];
+        assert_eq!(
+            out.header_ops(&ops),
+            Err(OutError::TooManyHeaderOps {
+                count: 129,
+                max: 128
+            })
+        );
+        drop(out);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn header_ops_reject_unknown_operations() {
+        let mut window = [0u8; 64];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"",
+            &mut window,
+            &mut scratch,
+            caps::HEADER_OPS,
+            &mut written,
+        );
+        assert_eq!(
+            out.header_ops(&[HeaderOp { op: 3, index: 0 }]),
+            Err(OutError::UnknownHeaderOp { op: 3 })
+        );
+        assert_eq!(
+            out.header_ops(&[HeaderOp::mask(1), HeaderOp { op: 0, index: 2 }]),
+            Err(OutError::UnknownHeaderOp { op: 0 })
+        );
+        drop(out);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn header_ops_report_a_small_window() {
+        let mut window = [0u8; 47];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"",
+            &mut window,
+            &mut scratch,
+            caps::HEADER_OPS,
+            &mut written,
+        );
+        assert_eq!(
+            out.header_ops(&[HeaderOp::mask(0)]),
+            Err(OutError::WindowTooSmall {
+                needed: 48,
+                capacity: 47
+            })
+        );
+        drop(out);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn repeated_header_ops_overwrite_the_window() {
+        let mut window = [0u8; 128];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"",
+            &mut window,
+            &mut scratch,
+            caps::HEADER_OPS,
+            &mut written,
+        );
+        out.header_ops(&[HeaderOp::mask(1)]).unwrap();
+        out.header_ops(&[HeaderOp::drop(2), HeaderOp::mask(5)])
+            .unwrap();
+        drop(out);
+        assert_eq!(u16_at(&window, 12), 1);
+        let (kind, payload) = section(&window, 0);
+        assert_eq!(kind, 10);
+        assert_eq!(payload, &[2, 0, 2, 0, 1, 0, 5, 0]);
+        assert_eq!(written, encoded_len(8));
     }
 
     #[test]

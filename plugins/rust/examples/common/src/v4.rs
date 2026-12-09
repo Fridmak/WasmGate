@@ -14,6 +14,7 @@ pub const CAP_OPAQUE: i64 = 1 << 6;
 pub const CAP_MUTATION: i64 = 1 << 7;
 pub const CAP_LIFECYCLE: i64 = 1 << 8;
 pub const CAP_SPANS: i64 = 1 << 9;
+pub const CAP_HEADER_OPS: i64 = 1 << 10;
 pub const CAP_OVERLAP: i64 = 1 << 11;
 pub const CAP_RATE_COUNTERS: i64 = 1 << 12;
 pub const CAP_SSE_EVENTS: i64 = 1 << 13;
@@ -91,7 +92,10 @@ const MAX_OVERLAP: usize = 64;
 pub const MAX_SPANS: usize = 128;
 /// Maximum length in bytes of one span record.
 pub const MAX_SPAN_LEN: usize = 1024;
+/// Maximum number of records in one OUT section 10 (header ops) payload.
+pub const MAX_HEADER_OPS: usize = 128;
 const SPAN_RECORD: usize = 8;
+const HEADER_OP_RECORD: usize = 4;
 const ENTRY_LEN: usize = 16;
 const START_LEN: usize = 24;
 const CONN_LEN: usize = 80;
@@ -105,6 +109,7 @@ const SEC_MUTATION: u16 = 6;
 const SEC_OVERLAP: u16 = 7;
 const SEC_COUNTERS: u16 = 8;
 const SEC_SPANS: u16 = 9;
+const SEC_HEADER_OPS: u16 = 10;
 const SEC_BODY_REPLACE: u16 = 11;
 
 fn view(raw: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
@@ -567,6 +572,44 @@ impl<'a> HeaderIndex<'a> {
     }
 }
 
+/// Header operation code for [`HeaderOp`]: overwrite the value bytes with the
+/// kernel mask byte, keeping the head length unchanged.
+pub const HEADER_OP_MASK: u8 = 1;
+/// Header operation code for [`HeaderOp`]: remove the complete header line,
+/// name through value and CRLF.
+pub const HEADER_OP_DROP: u8 = 2;
+
+/// One record of OUT section 10: an operation on one header index entry.
+///
+/// The kernel rebuilds the head and re-parses it before forwarding. `index`
+/// addresses an entry of the header index built from that head; whether the
+/// name may be masked or dropped is decided by the kernel, not by this codec.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HeaderOp {
+    /// Operation code: [`HEADER_OP_MASK`] or [`HEADER_OP_DROP`].
+    pub op: u8,
+    /// Header index entry the operation applies to.
+    pub index: u16,
+}
+
+impl HeaderOp {
+    /// Returns a mask operation for the header at `index`.
+    pub const fn mask(index: u16) -> Self {
+        Self {
+            op: HEADER_OP_MASK,
+            index,
+        }
+    }
+
+    /// Returns a drop operation for the header at `index`.
+    pub const fn drop(index: u16) -> Self {
+        Self {
+            op: HEADER_OP_DROP,
+            index,
+        }
+    }
+}
+
 /// The OUT window for the current invocation.
 pub struct Output<'a> {
     buf: &'a mut [u8],
@@ -608,6 +651,28 @@ impl Output<'_> {
                 mutation: None,
                 spans: Some(spans),
                 body_replace: None,
+                header_ops: None,
+            },
+        )
+        .is_some()
+    }
+
+    /// Applies mask and drop operations to the current head through OUT
+    /// section 10. Requires `CAP_HEADER_OPS` and a listener with header ops
+    /// enabled. At most [`MAX_HEADER_OPS`] records are allowed, and every
+    /// [`HeaderOp::op`] must be [`HEADER_OP_MASK`] or [`HEADER_OP_DROP`].
+    /// Header ops cannot be combined with mutation, spans or body replacement.
+    /// An empty slice is a present, empty section. Check the result: invalid
+    /// operations or a section that does not fit the OUT window aren't sent.
+    pub fn header_ops(&mut self, ops: &[HeaderOp]) -> bool {
+        encode_output_ex(
+            self.buf,
+            &Effects {
+                state: None,
+                mutation: None,
+                spans: None,
+                body_replace: None,
+                header_ops: Some(ops),
             },
         )
         .is_some()
@@ -646,9 +711,10 @@ fn put_section(dst: &mut [u8], i: usize, kind: u16, offset: usize, len: usize, c
 }
 
 /// Effects of one invocation. Sections are serialized in ascending kind order:
-/// state (5), mutation (6), spans (9), body replacement (11). Mutation and
-/// body replacement are mutually exclusive, and spans cannot be combined with
-/// either.
+/// state (5), mutation (6), spans (9), header ops (10), body replacement (11).
+/// Mutation and body replacement are mutually exclusive, and spans cannot be
+/// combined with either. Header ops cannot be combined with mutation, spans or
+/// body replacement.
 #[derive(Clone, Copy, Default)]
 pub struct Effects<'a> {
     /// Next state slot value (section 5); `Some(&[])` clears it.
@@ -657,6 +723,8 @@ pub struct Effects<'a> {
     pub mutation: Option<&'a [u8]>,
     /// Redaction ranges `(offset, len)` inside the event body (section 9).
     pub spans: Option<&'a [(u32, u32)]>,
+    /// Mask and drop operations on the current head (section 10).
+    pub header_ops: Option<&'a [HeaderOp]>,
     /// Whole-message body replacement (section 11).
     pub body_replace: Option<&'a [u8]>,
 }
@@ -665,13 +733,19 @@ pub struct Effects<'a> {
 /// the destination on failure.
 ///
 /// Returns `None` when mutation and body replacement are both present, when
-/// spans are combined with either of them, when a span record is invalid, or
-/// when the destination is too small.
+/// spans are combined with either of them, when header ops are combined with
+/// mutation, spans or body replacement, when a span or header op record is
+/// invalid, or when the destination is too small.
 pub fn encode_output_ex(dst: &mut [u8], effects: &Effects<'_>) -> Option<usize> {
     if effects.mutation.is_some() && effects.body_replace.is_some() {
         return None;
     }
     if effects.spans.is_some() && (effects.mutation.is_some() || effects.body_replace.is_some()) {
+        return None;
+    }
+    if effects.header_ops.is_some()
+        && (effects.mutation.is_some() || effects.spans.is_some() || effects.body_replace.is_some())
+    {
         return None;
     }
     let spans = match effects.spans {
@@ -681,12 +755,20 @@ pub fn encode_output_ex(dst: &mut [u8], effects: &Effects<'_>) -> Option<usize> 
         }
         None => None,
     };
+    let header_ops = match effects.header_ops {
+        Some(ops) => {
+            validate_header_ops(ops)?;
+            Some(Payload::HeaderOps(ops))
+        }
+        None => None,
+    };
     encode_effects(
         dst,
         &[
             (SEC_STATE, effects.state.map(Payload::Bytes)),
             (SEC_MUTATION, effects.mutation.map(Payload::Bytes)),
             (SEC_SPANS, spans),
+            (SEC_HEADER_OPS, header_ops),
             (SEC_BODY_REPLACE, effects.body_replace.map(Payload::Bytes)),
         ],
     )
@@ -706,6 +788,7 @@ pub fn encode_output(
             mutation,
             spans: None,
             body_replace: None,
+            header_ops: None,
         },
     )
 }
@@ -720,15 +803,18 @@ pub fn encode_body_replace(dst: &mut [u8], body: &[u8]) -> Option<usize> {
             mutation: None,
             spans: None,
             body_replace: Some(body),
+            header_ops: None,
         },
     )
 }
 
-/// One section payload: raw bytes or `(offset, len)` span records.
+/// One section payload: raw bytes, `(offset, len)` span records, or header-op
+/// records.
 #[derive(Clone, Copy)]
 enum Payload<'a> {
     Bytes(&'a [u8]),
     Spans(&'a [(u32, u32)]),
+    HeaderOps(&'a [HeaderOp]),
 }
 
 impl Payload<'_> {
@@ -736,6 +822,7 @@ impl Payload<'_> {
         match self {
             Self::Bytes(bytes) => bytes.len(),
             Self::Spans(spans) => spans.len() * SPAN_RECORD,
+            Self::HeaderOps(ops) => ops.len() * HEADER_OP_RECORD,
         }
     }
 
@@ -746,6 +833,14 @@ impl Payload<'_> {
                 for (i, &(off, len)) in spans.iter().enumerate() {
                     put32(dst, i * SPAN_RECORD, off as usize);
                     put32(dst, i * SPAN_RECORD + 4, len as usize);
+                }
+            }
+            Self::HeaderOps(ops) => {
+                for (i, op) in ops.iter().enumerate() {
+                    // The reserved byte stays zero because encode_effects
+                    // clears the destination before writing.
+                    dst[i * HEADER_OP_RECORD] = op.op;
+                    put16(dst, i * HEADER_OP_RECORD + 2, op.index);
                 }
             }
         }
@@ -763,6 +858,23 @@ fn validate_spans(spans: &[(u32, u32)]) -> Option<()> {
         if len == 0 || len as usize > MAX_SPAN_LEN || off.checked_add(len).is_none() {
             return None;
         }
+    }
+    Some(())
+}
+
+/// Checks the header-op count and operation codes the codec can bound without
+/// a head: at most [`MAX_HEADER_OPS`] records, each naming [`HEADER_OP_MASK`]
+/// or [`HEADER_OP_DROP`]. Header bounds and protected names belong to the
+/// kernel.
+fn validate_header_ops(ops: &[HeaderOp]) -> Option<()> {
+    if ops.len() > MAX_HEADER_OPS {
+        return None;
+    }
+    if ops
+        .iter()
+        .any(|op| op.op != HEADER_OP_MASK && op.op != HEADER_OP_DROP)
+    {
+        return None;
     }
     Some(())
 }
@@ -1319,6 +1431,179 @@ mod tests {
             },
         )
         .is_some());
+    }
+
+    #[test]
+    fn header_op_constructors_name_the_operation() {
+        assert_eq!(HEADER_OP_MASK, 1);
+        assert_eq!(HEADER_OP_DROP, 2);
+        let mask = HeaderOp::mask(7);
+        assert_eq!(mask.op, HEADER_OP_MASK);
+        assert_eq!(mask.index, 7);
+        let drop = HeaderOp::drop(9);
+        assert_eq!(drop.op, HEADER_OP_DROP);
+        assert_eq!(drop.index, 9);
+    }
+
+    #[test]
+    fn output_serializes_header_ops_as_kind_ten() {
+        let ops = [HeaderOp::mask(2), HeaderOp::drop(7)];
+        let mut raw = [0; 96];
+        let n = encode_output_ex(
+            &mut raw,
+            &Effects {
+                header_ops: Some(&ops),
+                ..Effects::default()
+            },
+        )
+        .unwrap();
+        let env = Envelope::parse(&raw[..n], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 1);
+        let section = env.sections[0];
+        assert_eq!(section.kind, SEC_HEADER_OPS);
+        assert_eq!(section.len, 8);
+        let data = env.section_bytes(section);
+        assert_eq!(data, &[1, 0, 2, 0, 2, 0, 7, 0]);
+        assert_eq!(data[0], HEADER_OP_MASK);
+        assert_eq!(u16_at(data, 2), Some(2));
+        assert_eq!(data[1], 0); // reserved
+        assert_eq!(data[4], HEADER_OP_DROP);
+        assert_eq!(u16_at(data, 6), Some(7));
+        assert_eq!(data[5], 0); // reserved
+        assert_eq!(SEC_HEADER_OPS, 10);
+        assert_eq!(CAP_HEADER_OPS, 1 << 10);
+    }
+
+    #[test]
+    fn output_orders_header_ops_after_state() {
+        let ops = [HeaderOp::mask(1)];
+        let mut raw = [0; 96];
+        let n = encode_output_ex(
+            &mut raw,
+            &Effects {
+                state: Some(b"st"),
+                header_ops: Some(&ops),
+                ..Effects::default()
+            },
+        )
+        .unwrap();
+        let env = Envelope::parse(&raw[..n], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 2);
+        assert_eq!(env.sections[0].kind, SEC_STATE);
+        assert_eq!(env.section_bytes(env.sections[0]), b"st");
+        assert_eq!(env.sections[1].kind, SEC_HEADER_OPS);
+        assert_eq!(env.section_bytes(env.sections[1]), &[1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn output_header_ops_writes_only_section_ten() {
+        let ops = [HeaderOp::drop(3)];
+        let mut raw = [0; 64];
+        assert!(Output { buf: &mut raw }.header_ops(&ops));
+        // Header (24) + one entry (16) + one 4-byte record, aligned to 8.
+        let env = Envelope::parse(&raw[..48], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 1);
+        assert_eq!(env.sections[0].kind, SEC_HEADER_OPS);
+        assert_eq!(env.section_bytes(env.sections[0]), &[2, 0, 3, 0]);
+    }
+
+    #[test]
+    fn empty_header_ops_is_a_present_section() {
+        let mut raw = [0; 64];
+        let n = encode_output_ex(
+            &mut raw,
+            &Effects {
+                header_ops: Some(&[]),
+                ..Effects::default()
+            },
+        )
+        .unwrap();
+        let env = Envelope::parse(&raw[..n], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 1);
+        assert_eq!(env.sections[0].kind, SEC_HEADER_OPS);
+        assert_eq!(env.sections[0].len, 0);
+    }
+
+    #[test]
+    fn rejects_header_ops_combined_with_body_effects() {
+        let ops = [HeaderOp::mask(0)];
+        let spans = [(0u32, 1u32)];
+        let mut raw = [0; 128];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                mutation: Some(b"x"),
+                header_ops: Some(&ops),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&spans),
+                header_ops: Some(&ops),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                body_replace: Some(b"x"),
+                header_ops: Some(&ops),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_header_ops() {
+        let mut raw = [0; 2048];
+        let too_many = [HeaderOp::mask(0); 129];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                header_ops: Some(&too_many),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        let unknown = [HeaderOp { op: 3, index: 0 }];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                header_ops: Some(&unknown),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        let mixed = [HeaderOp::mask(0), HeaderOp { op: 0, index: 1 }];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                header_ops: Some(&mixed),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn accepts_header_op_limits() {
+        let ops = [HeaderOp::mask(0); MAX_HEADER_OPS];
+        let mut raw = [0; 1024];
+        let n = encode_output_ex(
+            &mut raw,
+            &Effects {
+                header_ops: Some(&ops),
+                ..Effects::default()
+            },
+        )
+        .unwrap();
+        let env = Envelope::parse(&raw[..n], MAGIC_OUT).unwrap();
+        assert_eq!(env.sections[0].len, MAX_HEADER_OPS * 4);
     }
 
     #[test]

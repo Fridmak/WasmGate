@@ -96,7 +96,7 @@ const _: () = assert!(ABI >> 8 == ABI_MAJOR as i32);
 /// Re-exported ABI types. `Phase` is the authoritative phase enum: policies
 /// match on it exhaustively, so a new ABI phase is a compile error in every
 /// policy instead of a silently ignored event.
-pub use wg_common::v4::{ConnInfo, Counters, Phase, RequestLine, ResponseLine};
+pub use wg_common::v4::{ConnInfo, Counters, HeaderOp, Phase, RequestLine, ResponseLine};
 
 /// The raw ABI crate, re-exported for the [`plugin!`] macro and for policies
 /// that need a primitive the SDK does not wrap yet.
