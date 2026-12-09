@@ -90,6 +90,7 @@ on reload, so a reload does not reset its balance.
 | `body_mode` | `framed` | `framed` streams bounded body units and forwards each after its own verdict. `buffered` holds one complete message body, dispatches one body event and applies one effect: with `mutation_policy: redact` the guest returns section 9 spans and the kernel masks in place; otherwise an optional whole-body replacement is accepted with a kernel-recomputed `Content-Length` and requires a guest with `CapBodyReplace`. Requires `body_policy` |
 | `max_buffered_body` | `32768` | Buffered only: largest complete message body in either direction. The kernel also sizes the IN and OUT windows from it; a value that does not fit `max_memory_pages` is refused and the error names both numbers |
 | `overlap_bytes` | `0` | `0..64`: keep the last N fresh body bytes of each direction and prepend them to the next body event. Requires `body_policy` and a guest with `CapOverlap`; refused with `body_mode: buffered`. Detection only; see [cross-unit detection](plugins.md#cross-unit-detection-overlap) |
+| `holdback_bytes` | `0` | `0..256`: framed identity only. Withhold the last N bytes of each unit until the next read and prepend them to the next unit. Requires `body_policy`, `head_policy: each`, and `mutation_policy: redact` or `overlap_bytes > 0`; see [holdback](plugins.md#holdback-for-framed-redaction) |
 | `chunked` | `reject` | `http` only: `reject` refuses `Transfer-Encoding: chunked`; `decode` accepts it, inspects the decoded payload and forwards the original wire bytes |
 | `sse` | `body` | `http` only: `body` treats a `text/event-stream` response as ordinary body bytes; `events` dispatches one phase 6 event per event and requires a guest with `CapSSEEvents`. Refused with `body_mode: buffered` and `mutation_policy: replace` or `redact` |
 | `head_policy` | `first` | `http` only: `first` inspects one head and, without `body_policy`, hands the connection to the relay; `each` inspects every request head of the connection |
@@ -120,8 +121,8 @@ remains available. `route_pools` is refused with `head_policy: each`;
 
 `body_mode: buffered` requires `body_policy` and is refused with
 `mutation_policy: replace`. It is also exclusive with `chunked: decode`,
-`sse: events` and `overlap_bytes > 0`; `holdback_bytes` is not part of this
-release and cannot be configured. `mutation_policy: redact` is allowed with
+`sse: events`, `overlap_bytes > 0` and `holdback_bytes > 0`.
+`mutation_policy: redact` is allowed with
 `buffered`: the guest returns section 9 spans instead of a replacement body,
 the kernel masks fresh bytes in place, and the listener neither requires
 `CapBodyReplace` nor sets `InspectBodyReplace`. On the replacement path (any
@@ -140,9 +141,11 @@ section 9 records, at most 128 per event, each 1..1024 bytes, with `off + len`
 inside the fresh payload. The kernel masks the named bytes with `*` in place, so
 the body length and `Content-Length` never change. Spans cover fresh body bytes,
 not event units, so `sse: events` is refused with `redact`. In framed mode the
-mask is applied per unit: there is no holdback in this release, and a match that
-touches the overlap prefix must be denied by the guest because the kernel cannot
-rewrite bytes already forwarded.
+mask is applied per unit: without holdback, a match that touches the overlap
+prefix must be denied by the guest because the kernel cannot rewrite bytes
+already forwarded. `holdback_bytes` withholds the tail of each unit so the
+guest can name spans there before those bytes are forwarded; see
+[holdback](plugins.md#holdback-for-framed-redaction).
 
 `overlap_bytes` is accepted from 0 to 64 and defaults to 0. A positive value
 requires `body_policy` and a guest declaring `CapOverlap`; the module is
@@ -151,9 +154,29 @@ refused at load instead of receiving no prefix at run time. It is refused with
 `2 * overlap_bytes` per connection (one window per direction), resets it at
 message boundaries, and forwards only fresh bytes. `mutation_policy: redact` can
 be combined with a positive value: span records still address only the fresh
-tail. Overlap is detection-only: a match that touches the prefix must be denied
-by the guest, because the kernel cannot rewrite bytes that were already
-forwarded. See [cross-unit detection](plugins.md#cross-unit-detection-overlap).
+tail. Overlap by itself is detection-only: without holdback, a match that
+touches the prefix must be denied by the guest, because the kernel cannot
+rewrite bytes that were already forwarded. See
+[cross-unit detection](plugins.md#cross-unit-detection-overlap).
+
+`holdback_bytes` is accepted from 0 to 256 and defaults to 0. A positive value
+requires `data_mode: http`, `body_policy`, `head_policy: each`,
+`body_mode: framed`, and either `mutation_policy: redact` or
+`overlap_bytes > 0`. It is refused with `body_mode: buffered`,
+`chunked: decode`, `sse: events` and `head_policy: first`. Holdback applies
+only to identity-framed body units: the kernel withholds the last N bytes of
+each unit from the peer, prepends them to the next unit as fresh bytes (no ABI
+section changes), and releases the tail when the `Last` unit arrives. A deny on
+that unit forwards no tail byte. The tail is a fixed buffer of at most 256 bytes
+per direction per connection; it does not grow with the body. For a pattern of
+length L, `N >= L - 1` gives the full guarantee: every occurrence is presented
+whole to the guest in some event before any of its bytes are forwarded. With
+`redact` the guest can name spans for it; with overlap-only detection it can
+deny the unit. A smaller N gives only partial protection: the head of a longer
+occurrence may already be forwarded, and the kernel cannot mask it
+retroactively. The added latency is tail latency, not per-byte latency: only
+the last N bytes of a non-final unit wait for the next read. See
+[holdback for framed redaction](plugins.md#holdback-for-framed-redaction).
 
 For every `data_mode` the module must export the ABI v4 surface
 (`on_event`, `wg_abi`, `wg_caps`, `wg_buf_ptr`, `wg_buf_len`). L4-only modules

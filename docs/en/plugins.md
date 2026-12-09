@@ -141,7 +141,8 @@ plugin:
   chunk: an invalid or unauthorized record, a replacement sent together with
   spans, or a span on a non-body event closes the connection. In `framed` mode,
   redaction is streaming per unit, like replacement: bytes already forwarded
-  cannot be recalled.
+  cannot be recalled. Set `holdback_bytes` to withhold the unit tail so a
+  cross-unit match can be masked before it is forwarded.
 - State is optional. Guests declaring both state capabilities can keep small,
   separate state values per direction. `state_scope` selects the lifetime:
   `message` (default) resets a direction's state at each head of that
@@ -222,17 +223,23 @@ plugin:
   hook_budget_per_conn: 250ms
 ```
 
-- The guest sees one contiguous blob: the first `overlap_len` bytes were
-  already forwarded, the rest is fresh. The kernel forwards only the fresh
-  bytes; overlap is never sent to the peer a second time (I13.1). A same-length
-  replacement and a span range are resolved in the fresh tail only.
+- The guest sees one contiguous blob: the first `overlap_len` bytes are the
+  already-inspected prefix, the rest is fresh. The prefix normally holds bytes
+  that were already forwarded; holdback can leave part of it unforwarded and
+  carry the same bytes again in fresh (see
+  [holdback](#holdback-for-framed-redaction)). The kernel forwards only the
+  fresh bytes; overlap is never sent to the peer a second time (I13.1). A
+  same-length replacement and a span range are resolved in the fresh tail only.
 - The window slides over the whole direction and resets at message boundaries.
   A three-way split is reassembled when the window covers every earlier byte;
   `CapOverlap` is what lets the section travel to the guest.
-- Overlap is detection-only. The kernel cannot rewrite bytes that already left
-  the proxy, so a guest that finds a match touching the overlap must return a
-  deny (I13.3). There is no holdback in this mode: `holdback_bytes` is a
-  separate opt-in mechanism for masking and is not part of this release.
+- Overlap by itself is detection-only. The kernel cannot rewrite bytes that
+  already left the proxy, so a guest that finds a match touching the overlap
+  must return a deny (I13.3). Holdback is a separate opt-in mechanism:
+  `overlap_bytes` repeats the inspected prefix, normally bytes that were
+  already forwarded, while `holdback_bytes` withholds bytes that were not
+  forwarded yet. See
+  [holdback for framed redaction](#holdback-for-framed-redaction).
 - A secret longer than the window can be missed. Detection over an exhaustive
   split matrix is complete for a secret of length L when
   `overlap_bytes >= L - 1`; with a shorter window the miss count follows the
@@ -245,6 +252,60 @@ plugin:
   not the single `First | Last` buffered event, it scans the combined payload
   for a declared key and denies a split or complete match. Its fixtures include
   a key cut across two units.
+
+## Holdback for framed redaction
+
+`holdback_bytes` lets framed redaction mask a match that crosses a unit
+boundary without buffering the whole message. With a positive N, the kernel
+withholds the last N bytes of every framed identity unit from the peer until
+the next read and prepends them to the next unit. The held tail is carried in
+the fresh payload, not in a new ABI section, so the section layout does not
+change. A span returned for the unit may cover the tail; the kernel masks it in
+place before the tail is forwarded with the next unit. The final unit is never
+withheld: its tail is released after the guest has seen it with `Last`. A deny
+on that unit forwards no tail byte. The value is 0 (the default) or 1..256; 0
+leaves the framed path unchanged.
+
+```yaml
+plugin:
+  path: "./redactor.wasm"    # must declare CapSpans and return section 9 spans
+  data_mode: http
+  head_policy: each
+  body_policy: request
+  mutation_policy: redact
+  holdback_bytes: 32         # 0 (default) .. 256
+  hook_budget_per_conn: 250ms
+```
+
+- Overlap and holdback protect opposite sides of a unit. `overlap_bytes`
+  normally repeats bytes that were already forwarded, so the guest can detect a
+  match; `holdback_bytes` keeps bytes that were not forwarded yet, so the guest
+  can mask a match. A holdback listener requires `mutation_policy: redact`
+  (masking) or `overlap_bytes > 0` (detection). With both, the overlap window
+  is the tail of the inspected stream and can include part of the held tail, so
+  all or part of the tail can appear twice in the next event: once in the
+  overlap prefix and again in the fresh payload. The guest must not treat the
+  duplicate as new input.
+- Holdback is available only on identity-framed bodies in `data_mode: http`
+  with `head_policy: each` and `body_policy`. It is refused with
+  `body_mode: buffered`, `chunked: decode`, `sse: events` and
+  `head_policy: first`; it is also refused with `data_mode: headers`, where
+  `head_policy` cannot be set.
+- The holdback buffer is at most 256 bytes per direction per connection and
+  does not grow with the body. The cost is tail latency: only the last N bytes
+  of a non-final unit wait for the next read. A body that arrives as a single
+  unit is its own `Last` unit, so nothing is withheld.
+- For a pattern of length L, `holdback_bytes >= L - 1` is the full guarantee:
+  every occurrence is presented whole to the guest in some event before any of
+  its bytes are forwarded. With `redact` the guest can name spans for it; with
+  overlap-only detection it can deny the unit. A smaller N gives partial
+  protection: the head of a longer occurrence may already be forwarded, and the
+  kernel cannot mask it retroactively; the guest can only deny such a unit.
+- Spans returned with a held unit still address only fresh bytes; the overlap
+  prefix stays out of bounds. `secret_redact` is the buffered-redaction and
+  overlap-detection reference, not a holdback example: it names spans only for
+  one complete `First | Last` unit without overlap and otherwise denies when it
+  finds a declared key.
 
 ## Buffered whole-message bodies
 
@@ -285,11 +346,11 @@ plugin:
   the only supported framing in this mode; `Transfer-Encoding` is refused
   before the body is read.
 - A listener has exactly one body mechanism. `buffered` cannot be combined
-  with `chunked: decode`, `sse: events`, `mutation_policy: replace` or
-  `overlap_bytes > 0`. It can be combined with `mutation_policy: redact`, which
-  selects spans instead of a replacement body and does not require
-  `CapBodyReplace`. `holdback_bytes` is not part of this release and cannot
-  be configured. `max_buffered_body` is accepted only with `buffered`.
+  with `chunked: decode`, `sse: events`, `mutation_policy: replace`,
+  `overlap_bytes > 0` or `holdback_bytes > 0`. It can be combined with
+  `mutation_policy: redact`, which selects spans instead of a replacement body
+  and does not require `CapBodyReplace`. `max_buffered_body` is accepted only
+  with `buffered`.
 - Memory is bounded per direction by `max_buffered_body` plus one replacement
   buffer. The IN window is the larger of 40 KiB (the framed header minimum) and
   `max_buffered_body + 4224`; the OUT window is `max_buffered_body + 4224`. The

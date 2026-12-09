@@ -258,17 +258,37 @@ other than `4 + overlap_len`, and a section prefix that differs from the blob
 prefix.
 
 The fresh tail is `blob[overlap_len..]`. The proxy forwards only the fresh
-bytes: the overlap was already sent in an earlier unit and is never forwarded a
-second time (I13.1). A same-length mutation applies to the fresh tail only, so a
-replacement has `len(blob) - overlap_len` bytes. The Rust SDK exposes
-`Event::overlap_len()`, `Event::overlap()`, `Event::fresh()` and the
+bytes: the overlap prefix is not sent a second time, so bytes that already left
+the proxy are never repeated (I13.1). With holdback, part of the prefix can
+still be unforwarded; it is carried in the fresh payload, so the same bytes can
+appear in both places in one event. A same-length mutation applies to the fresh
+tail only, so a replacement has `len(blob) - overlap_len` bytes. The Rust SDK
+exposes `Event::overlap_len()`, `Event::overlap()`, `Event::fresh()` and the
 `wg-sdk` `Ctx::payload()` view, which searches across the boundary.
 
-Overlap is detection-only. The kernel does not mask a match that touches the
-overlap and cannot rewrite bytes that already left the proxy. A guest that
-finds such a match must return `DENY` (I13.3), closing the connection before
-the fresh bytes are forwarded. Holdback, which withholds the tail so a match
-can be masked, is a separate opt-in mechanism and is not part of
-`overlap_bytes`. A secret longer than the configured window can be missed; the
-maximum is 64 bytes, so detection is complete for secrets up to that length
+Overlap by itself is detection-only. The kernel does not mask a match that
+touches the overlap and cannot rewrite bytes that already left the proxy. A
+guest that finds such a match must return `DENY` (I13.3), closing the
+connection before the fresh bytes are forwarded. Holdback, which withholds the
+tail so a match can be masked, is a separate opt-in mechanism and is not part
+of `overlap_bytes`. A secret longer than the configured window can be missed;
+the maximum is 64 bytes, so detection is complete for secrets up to that length
 only when `overlap_bytes >= len(secret) - 1`.
+
+Holdback (`holdback_bytes`) is kernel-only: it has no ABI section and no
+capability bit of its own. With a positive value the kernel withholds the last
+N bytes of a framed identity unit, prepends them to the next unit's fresh
+payload, and forwards them only after the guest has decided on that next unit.
+The guest sees the held tail in the fresh payload, not as a separate section.
+Fresh here means the block after the overlap prefix, not bytes the guest has
+never seen. A span over the tail is applied in place before the tail is
+forwarded. A holdback listener requires bit 9 (`CapSpans`) for
+`mutation_policy: redact` and bit 11 (`CapOverlap`) for `overlap_bytes > 0`; a
+listener with both requires both. No plan bit is added.
+
+The overlap window stores the tail of the inspected stream, not the confirmed
+prefix, so with holdback it can include bytes that have not reached the peer
+yet. When both mechanisms are configured, all or part of the held tail can
+therefore appear twice in one event, once in the overlap prefix and again in
+the fresh payload. A guest that scans across the boundary must account for the
+duplicate.
