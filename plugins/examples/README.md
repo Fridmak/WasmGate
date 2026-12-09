@@ -2,8 +2,9 @@
 
 These Rust `no_std` guests are built for `wasm32-unknown-unknown` without WASI.
 The adjacent `.wasm` files are prebuilt; Rust is only needed to rebuild them.
-The [showcase config](../../configs/showcase.yaml) demonstrates all nine on
-loopback. They are examples, not a production authentication or WAF boundary.
+The [showcase config](../../configs/showcase.yaml) demonstrates the L4 and L7
+guests on loopback. They are examples, not a production authentication or WAF
+boundary.
 
 | Guest | Mode | Demonstrates |
 |---|---|---|
@@ -16,11 +17,17 @@ loopback. They are examples, not a production authentication or WAF boundary.
 | `protocol_router` | `once` | First-read classification to `[tls, http, ssh, postgres, redis]` |
 | `redis_guard` | `stream` | Inspect the first command in a client chunk, not a complete Redis ACL |
 | `stream_guard` | `stream` | Read-only byte signature inspection, no reassembly |
+| `secret_redact` | `http`, `body_policy: both`, `body_mode: buffered` | Mask declared JSON string fields in a whole message on `wg-sdk` |
 
 `http_body_guard` replaces ASCII digits with `*` only in an identity-encoded,
 `text/plain` 200 response bearing `X-WG-Mask-Digits: yes`. It demonstrates the
 OUT contract; it is not a JSON or secret-redaction implementation. Opaque
 `stream` guests do not mutate traffic. `once` can see incomplete messages.
+
+Most guests use the raw `wg-common` bindings. `secret_redact` is the
+SDK-level reference: it uses `wg-sdk` (`plugins/sdk/`) for the policy context,
+effect writer, matcher and JSON string scanner. The template copied by
+`wasmgate plugin new` is also on `wg-sdk`.
 
 ## Build and update the prebuilt guests
 
@@ -32,11 +39,18 @@ bytes.
 
 ```bash
 cd plugins/examples
-cargo test --locked -p wg-common
+cargo test --locked -p wg-common -p secret_redact
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 for guest in */*.wasm; do
   cp "target/wasm32-unknown-unknown/release/${guest##*/}" "$guest"
 done
+```
+
+Test the SDK on its own:
+
+```bash
+cd plugins/sdk
+cargo test --locked
 ```
 
 The Rust toolchain and target are pinned in `rust-toolchain.toml`. The

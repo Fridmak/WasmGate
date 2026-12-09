@@ -162,7 +162,9 @@ internal/controlplane/identity/ enrollment и файлы сертификато�
 internal/controlplane/release/ подписанные релизы и артефакты
 internal/controlplane/session/ transport, heartbeat и dispatch
 control-plane/         C# control plane и тесты
-plugins/examples/      девять эталонных плагинов (Rust, готовые .wasm)
+plugins/examples/      десять эталонных плагинов (Rust, готовые .wasm)
+plugins/sdk/           крейт wg-sdk для политик ABI v4
+plugins/template/      стартовая точка для wasmgate plugin new
 configs/               пример и showcase-конфигурация
 deployments/           сценарии развёртывания, Dockerfile'ы, systemd, dev-сертификаты
 benchmarks/            сырой вывод бенчмарков
