@@ -343,6 +343,83 @@ func TestResolveBufferedPipeline(t *testing.T) {
 	}
 }
 
+// TestResolveRedactPipeline covers the registry-side mapping and fail-fast
+// rules for mutation_policy redact, including a programmatic config without
+// Validate. Redaction is span-based: it never sets the replacement plan bit
+// and never requires CapBodyReplace.
+func TestResolveRedactPipeline(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mutate     func(*config.PluginConfig)
+		spans      bool
+		buffered   bool
+		replaceBit bool
+		wantErr    bool
+	}{
+		{name: "framed", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.MutationPolicy = config.MutationPolicyRedact
+		}, spans: true},
+		{name: "buffered", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.BodyMode = config.BodyModeBuffered
+			pc.MutationPolicy = config.MutationPolicyRedact
+		}, spans: true, buffered: true},
+		{name: "none buffered", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.BodyMode = config.BodyModeBuffered
+		}, buffered: true, replaceBit: true},
+		{name: "no body", mutate: func(pc *config.PluginConfig) {
+			pc.MutationPolicy = config.MutationPolicyRedact
+		}, wantErr: true},
+		{name: "sse events", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyBoth
+			pc.MutationPolicy = config.MutationPolicyRedact
+			pc.SSE = config.SSEEvents
+		}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			tc.mutate(&pc)
+			pipeline, opts, err := resolvePluginPlan(pc)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("resolve accepted %+v (pipeline %+v)", pc, pipeline)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if opts.AllowSpans != tc.spans {
+				t.Fatalf("AllowSpans = %v, want %v", opts.AllowSpans, tc.spans)
+			}
+			if got := opts.RequiredCaps.Has(abi4.CapSpans); got != tc.spans {
+				t.Fatalf("required CapSpans = %v, want %v (caps %#x)", got, tc.spans, opts.RequiredCaps)
+			}
+			if pipeline.ReplaceBody {
+				t.Fatalf("pipeline = %+v: redact and none must not replace the body", pipeline)
+			}
+			if got := opts.Plan&abi4.InspectBodyReplace != 0; got != tc.replaceBit {
+				t.Fatalf("plan bit InspectBodyReplace = %v, want %v (plan %b)", got, tc.replaceBit, opts.Plan)
+			}
+			// The engine requires Plan.RequiredCaps() plus the explicit caps;
+			// CapBodyReplace is implied by the plan bit, so this is the
+			// effective requirement at load.
+			effective := opts.Plan.RequiredCaps() | opts.RequiredCaps
+			if got := effective.Has(abi4.CapBodyReplace); got != tc.replaceBit {
+				t.Fatalf("effective CapBodyReplace requirement = %v, want %v (caps %#x)", got, tc.replaceBit, effective)
+			}
+			if pipeline.Buffered != tc.buffered {
+				t.Fatalf("pipeline = %+v, want buffered=%v", pipeline, tc.buffered)
+			}
+			if tc.buffered && (opts.InCap == 0 || opts.OutCap == 0) {
+				t.Fatalf("options = %+v, want buffered windows", opts)
+			}
+		})
+	}
+}
+
 // TestResolveChunkedAndSSE covers the registry-side mapping and fail-fast rules
 // for the chunked and sse keys, including a programmatic config without
 // Validate.

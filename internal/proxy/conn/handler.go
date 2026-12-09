@@ -493,8 +493,11 @@ func sessionOptions(rl pruntime.ResolvedListener) session.Options {
 	case config.BodyPolicyBoth:
 		o.Body = session.BodyBoth
 	}
-	if pc.MutationPolicy == config.MutationPolicyReplace {
+	switch pc.MutationPolicy {
+	case config.MutationPolicyReplace:
 		o.Mutation = session.MutationReplace
+	case config.MutationPolicyRedact:
+		o.Mutation = session.MutationRedact
 	}
 	return o
 }

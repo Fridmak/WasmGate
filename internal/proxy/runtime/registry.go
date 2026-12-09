@@ -149,6 +149,9 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		if pc.MutationPolicy == config.MutationPolicyReplace {
 			return p, opts, errors.New("sse events cannot be combined with mutation_policy replace")
 		}
+		if pc.MutationPolicy == config.MutationPolicyRedact {
+			return p, opts, errors.New("sse events cannot be combined with mutation_policy redact: spans cover fresh body bytes, not event units")
+		}
 		p.SSE = true
 	default:
 		return p, opts, fmt.Errorf("unsupported sse %q", pc.SSE)
@@ -175,6 +178,7 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		opts.RequiredCaps |= abi4.CapSSEEvents
 	}
 	p.Body = opts.Plan&(abi4.InspectRequestBody|abi4.InspectResponseBody) != 0
+	redact := false
 	switch pc.MutationPolicy {
 	case "", config.MutationPolicyNone:
 	case config.MutationPolicyReplace:
@@ -183,6 +187,13 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		}
 		p.ReplaceBody = true
 		opts.RequiredCaps |= abi4.CapMutation
+	case config.MutationPolicyRedact:
+		if !p.Body {
+			return p, opts, errors.New("mutation_policy redact requires body_policy")
+		}
+		redact = true
+		opts.AllowSpans = true
+		opts.RequiredCaps |= abi4.CapSpans
 	default:
 		return p, opts, fmt.Errorf("unsupported mutation_policy %q", pc.MutationPolicy)
 	}
@@ -213,7 +224,11 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		}
 		p.Buffered = true
 		p.MaxBufferedBody = max
-		opts.Plan |= abi4.InspectBodyReplace
+		// Redaction uses spans over the buffered body, not a replacement body,
+		// so the plan bit (and the CapBodyReplace it implies) stays off.
+		if !redact {
+			opts.Plan |= abi4.InspectBodyReplace
+		}
 		opts.InCap, opts.OutCap = abi4.BufferedWindow(max)
 	default:
 		return p, opts, fmt.Errorf("unsupported body_mode %q", pc.BodyMode)

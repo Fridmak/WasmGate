@@ -97,6 +97,9 @@ const (
 	MutationPolicyNone = "none"
 	// MutationPolicyReplace allows same-length replacements in inspected body events.
 	MutationPolicyReplace = "replace"
+	// MutationPolicyRedact allows a guest to name fresh body ranges that the
+	// kernel masks in place. The body length is preserved.
+	MutationPolicyRedact = "redact"
 	// HeadPolicyFirst inspects only the first request head (default).
 	HeadPolicyFirst = "first"
 	// HeadPolicyEach inspects every request head of a keep-alive connection.
@@ -181,7 +184,7 @@ type PluginConfig struct {
 	DataMode       string        `yaml:"data_mode"`        // "once" (first packet, splice), "headers" (one HTTP/1 request head, splice) or "http" (every message of a keep-alive connection); all are ABI v4
 	BodyPolicy     string        `yaml:"body_policy"`      // "request", "response" or "both"; requires data_mode headers or http
 	MaxBodyBytes   int64         `yaml:"max_body_bytes"`   // max Content-Length body inspected by body_policy, per message in http mode (0 = default 1 MiB)
-	MutationPolicy string        `yaml:"mutation_policy"`  // "none" (default) or "replace"; replace requires body_policy
+	MutationPolicy string        `yaml:"mutation_policy"`  // "none" (default), "replace" or "redact"; replace and redact require body_policy
 	MaxHeaderBytes int           `yaml:"max_header_bytes"` // max bytes per HTTP head (default 16 KiB, max 16389)
 	InspectTimeout time.Duration `yaml:"inspect_timeout"`  // headers/http: total deadline for one header block (default 3s)
 	RoutePools     []string      `yaml:"route_pools"`      // optional pools selectable by on_event return value (2 -> index 0, 3 -> index 1, ...)
@@ -213,7 +216,7 @@ type PluginConfig struct {
 	// SSE selects text/event-stream handling: "body" (default) or "events".
 	// events dispatches one phase 6 event per event and requires a guest with
 	// CapSSEEvents. http only; excludes body_mode buffered and
-	// mutation_policy replace.
+	// mutation_policy replace or redact.
 	SSE string `yaml:"sse"`
 	// HookBudgetPerConn bounds the total guest execution time of all hook
 	// calls on one connection. It is required and must be positive for every
@@ -441,8 +444,12 @@ func (l *ListenerConfig) Validate() error {
 		if l.Plugin.BodyPolicy == "" {
 			return errors.New("plugin.mutation_policy replace requires plugin.body_policy")
 		}
+	case MutationPolicyRedact:
+		if l.Plugin.BodyPolicy == "" {
+			return errors.New("plugin.mutation_policy redact requires plugin.body_policy")
+		}
 	default:
-		return fmt.Errorf("unknown plugin.mutation_policy %q (want none or replace)", l.Plugin.MutationPolicy)
+		return fmt.Errorf("unknown plugin.mutation_policy %q (want none, replace or redact)", l.Plugin.MutationPolicy)
 	}
 	switch l.Plugin.BodyMode {
 	case "":
@@ -523,6 +530,9 @@ func (l *ListenerConfig) Validate() error {
 		}
 		if l.Plugin.MutationPolicy == MutationPolicyReplace {
 			return errors.New("plugin.sse events cannot be combined with plugin.mutation_policy replace")
+		}
+		if l.Plugin.MutationPolicy == MutationPolicyRedact {
+			return errors.New("plugin.sse events cannot be combined with plugin.mutation_policy redact: spans cover fresh body bytes, not event units")
 		}
 	default:
 		return fmt.Errorf("unknown plugin.sse %q (want body or events)", l.Plugin.SSE)
