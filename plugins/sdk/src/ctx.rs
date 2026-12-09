@@ -336,6 +336,11 @@ impl<'a> Ctx<'a> {
         self.overlap
     }
 
+    /// Returns the number of already-forwarded bytes in the overlap prefix.
+    pub const fn overlap_len(&self) -> usize {
+        self.overlap.len()
+    }
+
     /// Returns the fresh bytes of the event, excluding the overlap prefix.
     ///
     /// This is what the proxy forwards after an allow verdict. [`Ctx::body`]
@@ -530,6 +535,7 @@ mod tests {
             0,
         );
         assert_eq!(call.overlap(), b"abc");
+        assert_eq!(call.overlap_len(), 3);
         assert_eq!(call.fresh(), b"def");
         assert_eq!(call.body(), b"def");
         assert_eq!(call.payload().find(b"cde"), Some(2));
