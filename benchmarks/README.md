@@ -13,9 +13,12 @@ Methodology, tables and interpretation:
 | [`linux-current-results.txt`](linux-current-results.txt) | Current v4 run, 2026-11-19, stable `2ff37ac`, Linux container on Docker Desktop/WSL2, Go 1.27.4, 4 vCPU |
 | [`yandex-current-results.txt`](yandex-current-results.txt) | Clean v4 run, 2026-11-19, stable `2ff37ac`, Yandex Cloud preemptible 2 vCPU Intel Ice Lake, Go 1.27.4, nginx 1.24, HAProxy 2.8.30 |
 | [`windows-current-results.txt`](windows-current-results.txt) | Current v4 run, 2026-11-19, stable `2ff37ac`, Windows host, Go 1.27.1, 8 logical CPUs |
+| [`yandex-2026-12-10/`](yandex-2026-12-10/summary.md) | Acceptance stand, 2026-12-10, `2ff37ac` vs HEAD `bc9c07f`, 10 interleaved rounds, A/A noise band, nginx stream and HAProxy TCP controls, P4 microbenchmarks |
 
 The current files are the source for the tables in the documentation. Each row
-in those tables is the median of three `go test -bench` runs.
+in those tables is the median of three `go test -bench` runs, except for the
+`yandex-2026-12-10` directory, whose protocol and medians are described in its
+`summary.md`.
 
 ## Reproduce
 

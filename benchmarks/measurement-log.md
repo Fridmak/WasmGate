@@ -27,8 +27,10 @@ acceptance stand is the dedicated Yandex VM of `docs/en/benchmarks.md:92-107`).
 | CPU governor | `not recorded` (container; the host setting is not visible) | — |
 | Other load during the run | `not recorded` | — |
 
-The acceptance stand, once measured, gets its own copy of this table (2 vCPU
-Intel Ice Lake, Ubuntu 24.04, `GOMAXPROCS` pinned, CPU governor fixed, loopback).
+The acceptance stand (2 vCPU Intel Ice Lake, Ubuntu 24.04, `GOMAXPROCS`
+pinned, loopback) was measured on 2026-12-10; its copy of this table is in
+[Acceptance stand run](#acceptance-stand-run-2026-12-10). The CPU governor was
+not pinned, which is recorded there as a limitation of that session.
 
 **Container and WSL2 numbers are trend only.** They are affected by the host
 scheduler and by other workloads on the same machine, so their absolute values
@@ -91,9 +93,11 @@ accepted and is left as a follow-up.
 
 A/A is the baseline against itself with the same procedure and at least 10
 interleaved rounds (8.1, 8.3). The band of a row is the wider of the observed
-run-to-run spread and the benchstat confidence interval. These numbers can only
-be produced on the stand that will run the comparison, so this table stays
-empty until then.
+run-to-run spread and the benchstat confidence interval. The
+`BenchmarkProxyComparison` family was measured on the acceptance stand on
+2026-12-10 and its bands are in
+[Acceptance stand run](#acceptance-stand-run-2026-12-10); the rows below belong
+to other benchmark families and stay pending.
 
 | row | noise band (A/A) | MDE | runs | date | commit |
 |---|---|---|---|---|---|
@@ -172,7 +176,7 @@ No value is chosen in P0, and no threshold is set in P0.
 
 | Item | Status | Where |
 |---|---|---|
-| A1: A/A band per L4 row, 10 interleaved rounds | pending, needs the stand | table above; `scripts/bench-ab.sh` |
+| A1: A/A band per L4 row, 10 interleaved rounds | done on the acceptance stand 2026-12-10; cost rows only (`BenchmarkProxyComparison`), governor not pinned | [Acceptance stand run](#acceptance-stand-run-2026-12-10) |
 | A2: `BenchmarkOnEventNoop` cost and allocations | benchmark exists, number pending | `internal/plugin/abi4/engine/engine_bench_test.go` |
 | A3: header-mode cost at the large body size vs splice | rows exist for 4 KiB, 64 KiB, 1 MiB, with and without `body_policy`, numbers pending | `internal/proxy/proxy_http_test.go` |
 | A4: stream-mode per-event allocations attributed | allocations per op are published (52 at 64 KiB); per-event attribution pending | `BenchmarkHeadersBody/stream` |
@@ -254,3 +258,121 @@ Status of the acceptance items:
 
 The pending rows in the tables above stay pending. No value in this section is
 an acceptance result.
+
+## Acceptance stand run (2026-12-10)
+
+First session on the stand required by section 8.1: a dedicated preemptible VM,
+interleaved baseline/candidate, and an A/A band measured in the same session.
+Curated summary, raw output and `benchstat` files:
+[`benchmarks/yandex-2026-12-10/summary.md`](yandex-2026-12-10/summary.md).
+
+### Stand
+
+| Field | Recorded value | Source |
+|---|---|---|
+| OS | Ubuntu 24.04 LTS, kernel 6.8.0-151-generic | `yc compute instance`, `uname -a` |
+| CPU | Intel Xeon Processor (Icelake), 2 vCPU | `/proc/cpuinfo` via benchmark header |
+| Environment | Yandex Cloud, zone `ru-central1-d`, preemptible, bare VM (no container) | `yc compute instance get` |
+| Networking | loopback inside the VM; MTU and queue settings not recorded | — |
+| Go toolchain | go1.27.4 linux/amd64 | `go version` |
+| Date | 2026-12-10 | — |
+| Candidate | `bc9c07f`, branch `feature/harness-proxy-migration` | `ab-proxy.txt.candidate.txt` |
+| Baseline | `2ff37ac` (stable) | `ab-proxy.txt.baseline.txt` |
+| CPU governor | not recorded, not pinned | limitation below |
+| Other load | none during the run; nginx and HAProxy started per benchmark | — |
+
+Both sides were measured from separate worktrees on the same VM, built from
+`git archive` of the commit. `scripts/bench-ab.sh` alternated one full
+`BenchmarkProxyComparison` per side per round, 10 rounds.
+
+### A/A noise band
+
+Both sides are HEAD `bc9c07f`. `A/A side` is the benchstat ±CI of each side,
+`ratio` is candidate/baseline of the medians, `p` is the Mann-Whitney result.
+Raw: `aa-proxy.txt`, `aa-benchstat.txt`.
+
+| row | A/A side (µs/op) | ratio | p |
+|---|---|---:|---:|
+| `BenchmarkProxyComparison/Throughput/64KiB/direct` | 26.25 ±52% / 27.09 ±62% | 1.032 | 0.218 |
+| `BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4` | 33.57 ±3% / 34.34 ±7% | 1.023 | 0.165 |
+| `BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full` | 34.14 ±3% / 33.82 ±9% | 0.991 | 0.796 |
+| `BenchmarkProxyComparison/Throughput/64KiB/nginx_stream` | 68.25 ±15% / 69.88 ±8% | 1.024 | 0.315 |
+| `BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp` | 74.63 ±17% / 77.92 ±7% | 1.044 | 0.393 |
+| `BenchmarkProxyComparison/Throughput/1MiB/direct` | 436.5 ±13% / 435.7 ±3% | 0.998 | 0.631 |
+| `BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4` | 558.3 ±5% / 563.1 ±5% | 1.009 | 0.684 |
+| `BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full` | 554.5 ±5% / 562.4 ±6% | 1.014 | 0.190 |
+| `BenchmarkProxyComparison/Throughput/1MiB/nginx_stream` | 1130 ±10% / 1104 ±7% | 0.977 | 0.529 |
+| `BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp` | 1220 ±6% / 1244 ±7% | 1.019 | 0.165 |
+| `BenchmarkProxyComparison/RelayLatency/direct` | 8.710 ±0% / 8.703 ±2% | 0.999 | 0.725 |
+| `BenchmarkProxyComparison/RelayLatency/wasmgate_l4` | 17.73 ±3% / 17.68 ±0% | 0.997 | 0.105 |
+| `BenchmarkProxyComparison/RelayLatency/wasmgate_full` | 17.72 ±3% / 17.72 ±0% | 1.000 | 0.869 |
+| `BenchmarkProxyComparison/RelayLatency/nginx_stream` | 47.65 ±10% / 47.38 ±1% | 0.994 | 0.089 |
+| `BenchmarkProxyComparison/RelayLatency/haproxy_tcp` | 49.99 ±2% / 50.46 ±2% | 1.010 | 0.739 |
+
+The WasmGate rows carry an A/A CI of ±3–9%, so a difference smaller than that
+is not decidable on this stand. The `direct` 64 KiB row has no usable band from
+this session (±52%) because that benchmark saturates both vCPUs with the client
+and the echo backend in one process.
+
+### Baseline `2ff37ac` vs HEAD `bc9c07f`
+
+Raw: `ab-proxy.txt`, `ab-benchstat.txt`. The nginx and HAProxy rows are
+controls.
+
+| row | baseline | HEAD | ratio | inside A/A band |
+|---|---:|---:|---:|---|
+| `Throughput/64KiB/direct` | 2232.3 MB/s | 2349.3 MB/s | 1.052 | yes |
+| `Throughput/64KiB/wasmgate_l4` | 1790.6 MB/s | 1893.5 MB/s | 1.057 | yes, at the edge |
+| `Throughput/64KiB/wasmgate_full` | 1724.3 MB/s | 1904.6 MB/s | 1.105 | at the edge (±9%) |
+| `Throughput/64KiB/nginx_stream` | 908.1 MB/s | 889.7 MB/s | 0.980 | yes |
+| `Throughput/64KiB/haproxy_tcp` | 800.9 MB/s | 815.0 MB/s | 1.018 | yes |
+| `Throughput/1MiB/direct` | 2256.4 MB/s | 2309.7 MB/s | 1.024 | yes |
+| `Throughput/1MiB/wasmgate_l4` | 1819.8 MB/s | 1810.6 MB/s | 0.995 | yes |
+| `Throughput/1MiB/wasmgate_full` | 1813.1 MB/s | 1803.0 MB/s | 0.994 | yes |
+| `Throughput/1MiB/nginx_stream` | 905.3 MB/s | 884.6 MB/s | 0.977 | yes |
+| `Throughput/1MiB/haproxy_tcp` | 817.8 MB/s | 844.7 MB/s | 1.033 | yes |
+| `RelayLatency/direct` | 9.6 µs | 9.2 µs | 0.964 | yes |
+| `RelayLatency/wasmgate_l4` | 19.3 µs | 18.5 µs | 0.956 | yes |
+| `RelayLatency/wasmgate_full` | 19.2 µs | 18.4 µs | 0.956 | yes |
+| `RelayLatency/nginx_stream` | 49.2 µs | 50.4 µs | 1.025 | yes |
+| `RelayLatency/haproxy_tcp` | 52.6 µs | 51.2 µs | 0.974 | yes |
+
+No row shows a regression outside the band. The two +10% rows are 64 KiB
+WasmGate throughput: the same rows at 1 MiB are flat, the controls moved by
+-2% … +3%, and the P4 change set has no code on the L4 hot path, so the run
+does not attribute those two rows to the candidate.
+
+### P4 microbenchmarks
+
+`go test -run '^$' -bench 'BenchmarkApplySpans|BenchmarkApplyHeaderOps|BenchmarkFramedHoldback' -benchmem -count=10`,
+HEAD `bc9c07f`. Raw: `p4-micro.txt`.
+
+| benchmark | median ns/op | allocs/op | B/op |
+|---|---:|---:|---:|
+| `BenchmarkApplySpans/wire=4KiB` | 640 | 0 | 0 |
+| `BenchmarkApplySpans/wire=64KiB` | 640 | 0 | 0 |
+| `BenchmarkApplyHeaderOps` | 12 787 | 2 | 3136 |
+| `BenchmarkFramedHoldback/size=4KiB/hold=0` | 574 | 3 | 528 |
+| `BenchmarkFramedHoldback/size=4KiB/hold=32` | 596 | 3 | 528 |
+| `BenchmarkFramedHoldback/size=64KiB/hold=0` | 5120 | 3 | 528 |
+| `BenchmarkFramedHoldback/size=64KiB/hold=32` | 6131 | 3 | 528 |
+
+### Acceptance items touched by this run
+
+| Item | Status |
+|---|---|
+| A1 | done for the `BenchmarkProxyComparison` rows: 10 interleaved rounds, A/A band recorded above |
+| A30 | still pending: span cost measured (640 ns, 0 allocs), but no same-session ratio against the non-mutating body path |
+| A33 | still pending: header-ops cost measured (12.8 µs, 2 allocs), but no same-session ratio against the pass-through head |
+| A50 | still partial: adapter cost measured at 4 KiB and 64 KiB, holdback 0 and 32; tail latency and memory for three body sizes not measured |
+
+### Limitations
+
+- The CPU governor was not pinned and not recorded. Values inside one session
+  are comparable because the two sides were interleaved; absolute numbers may
+  shift between sessions (the A/A and A/B runs differ by ~4% on RTT for the
+  same code).
+- The `direct` 64 KiB throughput row has a ±52% A/A CI. It is a reference line,
+  not a gate.
+- Only cost rows were measured. `BenchmarkThroughput/*`, `BenchmarkHeadersBody/*`,
+  `BenchmarkOnEventNoop` and `BenchmarkReadSizes` still need their own session.

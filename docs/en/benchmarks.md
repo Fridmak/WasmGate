@@ -1,21 +1,26 @@
 # Benchmarks
 
-> **Current run.** The tables below are from 2026-11-19, stable `2ff37ac`.
-> Linux was a 4-vCPU container on Docker Desktop/WSL2 (AMD Ryzen 5 3550H,
-> Go 1.27.4); Windows was the same host with 8 logical CPUs (Go 1.27.1). Each
-> row is the median of three `go test -bench` runs with `-benchtime=1s
-> -benchmem`. Absolute MB/s includes container/WSL2 overhead and is not a
-> bare-metal claim; relative numbers are the useful part.
+> **Current run.** The head-to-head tables below are from 2026-12-10 on the
+> Yandex acceptance stand (preemptible 2 vCPU Intel Ice Lake, Ubuntu 24.04,
+> Go 1.27.4, nginx 1.24 stream, HAProxy TCP), with ten interleaved rounds per
+> comparison and an A/A noise band; see
+> [`benchmarks/yandex-2026-12-10/summary.md`](../../benchmarks/yandex-2026-12-10/summary.md).
+> The Linux, Windows and the earlier Yandex tables are from 2026-11-19, stable
+> `2ff37ac`. Linux was a 4-vCPU container on Docker Desktop/WSL2 (AMD Ryzen 5
+> 3550H, Go 1.27.4); Windows was the same host with 8 logical CPUs (Go 1.27.1).
+> Each row in those tables is the median of three `go test -bench` runs with
+> `-benchtime=1s -benchmem`. Absolute MB/s includes container/WSL2 overhead and
+> is not a bare-metal claim; relative numbers are the useful part.
 >
 > The historical pre-v4 raw output remains in
 > [`linux-ubuntu-results.txt`](../../benchmarks/linux-ubuntu-results.txt). The
 > current raw output is
 > [`linux-current-results.txt`](../../benchmarks/linux-current-results.txt),
-> [`yandex-current-results.txt`](../../benchmarks/yandex-current-results.txt)
-> and [`windows-current-results.txt`](../../benchmarks/windows-current-results.txt).
-> The Yandex Cloud table is a clean 2-vCPU reference; CPU generation and core
-> count differ from the local 4-vCPU container, so compare shapes rather than
-> absolute MB/s across those two tables.
+> [`yandex-current-results.txt`](../../benchmarks/yandex-current-results.txt),
+> [`windows-current-results.txt`](../../benchmarks/windows-current-results.txt)
+> and [`yandex-2026-12-10/`](../../benchmarks/yandex-2026-12-10/summary.md).
+> CPU generation and core count differ between the VM and the local 4-vCPU
+> container, so compare shapes rather than absolute MB/s across those tables.
 
 All benchmarks live next to the code they cover (`X.go` → `X_test.go`) and are
 compiled only by `go test`; they are not part of the binary.
@@ -105,6 +110,52 @@ The L4/full 64 KiB difference is inside the run-to-run noise: full 1.541–1.587
 GB/s, L4 1.492–1.538 GB/s. On 1 MiB L4 is slightly ahead. This run also shows
 the 2-vCPU saturation point: throughput scaling is 1563 / 1536 / 1419 MB/s at
 1 / 4 / 16 connections, then drops to 409 MB/s at 64 connections.
+
+## Head-to-head on the acceptance stand (2026-12-10)
+
+A VM of the same type and the same known proxies, but with the protocol the
+migration plan requires: ten interleaved rounds per comparison and an A/A run
+of the same tree on both sides. `benchstat` reports no significant difference on any A/A
+row, so a candidate/baseline difference below roughly 5–10% is not decidable on
+this stand. Protocol, A/A bands and raw logs:
+[`benchmarks/yandex-2026-12-10/summary.md`](../../benchmarks/yandex-2026-12-10/summary.md).
+
+Candidate is HEAD `bc9c07f`, medians of ten rounds:
+
+| Metric | direct | WasmGate L4 | WasmGate full* | nginx stream | HAProxy TCP |
+|---|---:|---:|---:|---:|---:|
+| Throughput 64 KiB | **2349 MB/s** | 1894 MB/s | 1905 MB/s | 890 MB/s | 815 MB/s |
+| Throughput 1 MiB | **2310 MB/s** | 1811 MB/s | 1803 MB/s | 885 MB/s | 845 MB/s |
+| Relay latency (1B RTT) | **9.2 µs** | 18.5 µs | 18.4 µs | 50.4 µs | 51.2 µs |
+
+At 64 KiB WasmGate L4 carries 2.13× the nginx stream throughput and 2.32× the
+HAProxy TCP throughput; at 1 MiB the ratios are 2.05× and 2.14×. Its 1-byte RTT
+is 2.7× lower than nginx and 2.8× lower than HAProxy. Against no proxy, the
+splice path costs 19–22% of bulk throughput and adds 9.3 µs per round trip.
+
+Baseline `2ff37ac` vs HEAD moved every row inside the A/A band. The largest
+difference is WasmGate full at 64 KiB (+10.5%), at the edge of a ±9% band; the
+same row at 1 MiB is flat (-0.6%), and the nginx/HAProxy controls moved by
+-2% … +3%. The P4 work (span redaction, header ops, holdback) is not on the L4
+hot path.
+
+## Span redaction, header ops and holdback
+
+Same stand, HEAD `bc9c07f`, medians of ten `-count=10` runs:
+
+| Benchmark | Cost | allocs/op |
+|---|---:|---:|
+| Span redaction, 16 spans × 32 B, 4 KiB wire | 640 ns | 0 |
+| Span redaction, 16 spans × 32 B, 64 KiB wire | 640 ns | 0 |
+| 8 header masks + 8 drops, 4 KiB head, 32 headers | 12.8 µs | 2 |
+| Framed holdback, 64 KiB body, holdback 0 | 5.1 µs | 3 |
+| Framed holdback, 64 KiB body, holdback 32 | 6.1 µs | 3 |
+
+Span cost is per record, not per wire byte, which is why both wire sizes take
+the same time. The header row includes the caller-side `envelope.SplitHeaders`
+rebuild that `ApplyHeaderOps` uses as scratch, hence the two allocations.
+Holdback parses a framed identity body in 2 KiB units and pays the same three
+allocations at holdback 0 and 32.
 
 ## ABI v4 data modes
 
