@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-// EventResult is the validated result of one event. Mutation and State, if
-// present, are owned by the caller and do not alias guest memory. The presence
-// flags distinguish an explicitly empty section from an omitted section.
+// EventResult is the validated result of one event. Mutation, BodyReplace and
+// State, if present, are owned by the caller and do not alias guest memory. The
+// presence flags distinguish an explicitly empty section from an omitted
+// section. Mutation and BodyReplace are mutually exclusive.
 type EventResult struct {
 	Verdict            Verdict
 	Mutation           []byte
