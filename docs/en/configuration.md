@@ -89,6 +89,7 @@ on reload, so a reload does not reset its balance.
 | `mutation_policy` | `none` | `replace` allows same-length body replacement; requires `body_policy` and a guest with `CapMutation` |
 | `body_mode` | `framed` | `framed` streams bounded body units and forwards each after its own verdict. `buffered` holds one complete message body, dispatches one body event and accepts a whole-body replacement with a kernel-recomputed `Content-Length`; requires `body_policy` and a guest with `CapBodyReplace` |
 | `max_buffered_body` | `32768` | Buffered only: largest complete message body in either direction. The kernel also sizes the IN and OUT windows from it; a value that does not fit `max_memory_pages` is refused and the error names both numbers |
+| `overlap_bytes` | `0` | `0..64`: keep the last N fresh body bytes of each direction and prepend them to the next body event. Requires `body_policy` and a guest with `CapOverlap`; refused with `body_mode: buffered`. Detection only; see [cross-unit detection](plugins.md#cross-unit-detection-overlap) |
 | `chunked` | `reject` | `http` only: `reject` refuses `Transfer-Encoding: chunked`; `decode` accepts it, inspects the decoded payload and forwards the original wire bytes |
 | `sse` | `body` | `http` only: `body` treats a `text/event-stream` response as ordinary body bytes; `events` dispatches one phase 6 event per event and requires a guest with `CapSSEEvents`. Refused with `body_mode: buffered` and `mutation_policy: replace` |
 | `head_policy` | `first` | `http` only: `first` inspects one head and, without `body_policy`, hands the connection to the relay; `each` inspects every request head of the connection |
@@ -118,15 +119,25 @@ remains available. `route_pools` is refused with `head_policy: each`;
 `state_model: pinned` requires `state_scope: connection`.
 
 `body_mode: buffered` requires `body_policy` and is refused with
-`mutation_policy: replace`. It is also exclusive with `chunked: decode` and
-`sse: events`; `overlap_bytes` and `holdback_bytes` are not part of this release
-and cannot be configured.
+`mutation_policy: replace`. It is also exclusive with `chunked: decode`,
+`sse: events` and `overlap_bytes > 0`; `holdback_bytes` is not part of this
+release and cannot be configured.
 `max_buffered_body` is accepted only with `buffered` and defaults to 32 KiB. The guest must export windows large enough
 for the derived IN and OUT envelopes (`wg_buf_len >= inCap + outCap`,
 `wg_out_len >= outCap`); use the Rust SDK's `wg_v4_plugin_window!` for a
 buffered guest. A buffered response waits for the whole body, so SSE and long
 streams stay on `framed`. See [buffered whole-message
 bodies](plugins.md#buffered-whole-message-bodies).
+
+`overlap_bytes` is accepted from 0 to 64 and defaults to 0. A positive value
+requires `body_policy` and a guest declaring `CapOverlap`; the module is
+refused at load instead of receiving no prefix at run time. It is refused with
+`body_mode: buffered`, which has no unit boundary. The kernel stores at most
+`2 * overlap_bytes` per connection (one window per direction), resets it at
+message boundaries, and forwards only fresh bytes. Overlap is detection-only:
+a match that touches the prefix must be denied by the guest, because the
+kernel cannot rewrite bytes that were already forwarded. See [cross-unit
+detection](plugins.md#cross-unit-detection-overlap).
 
 For every `data_mode` the module must export the ABI v4 surface
 (`on_event`, `wg_abi`, `wg_caps`, `wg_buf_ptr`, `wg_buf_len`). L4-only modules

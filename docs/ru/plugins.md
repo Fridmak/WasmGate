@@ -196,6 +196,48 @@ SSE-поток завершается событием `Last` нулевой д�
 `chunked: decode` или `sse: events` всегда работает через по-сообщенческий
 цикл сессии, даже с `head_policy: first`.
 
+## Межблочная детекция (overlap)
+
+`overlap_bytes` хранит последние N свежих байтов тела каждого направления и
+добавляет их к следующему событию тела. Гость может найти шаблон,
+пересекающий границу чтения или чанка, не ведя собственный префикс. Значение
+— 0 (по умолчанию) или 1..64, требует `body_policy` и гостя с `CapOverlap`
+(бит 11); модуль без бита отвергается при загрузке.
+
+```yaml
+plugin:
+  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  data_mode: http
+  head_policy: each
+  body_policy: both
+  overlap_bytes: 32          # 0 (по умолчанию) .. 64
+  hook_budget_per_conn: 250ms
+```
+
+- Гость видит один непрерывный blob: первые байты (не больше `overlap_bytes`)
+  уже пересланы, остальное свежее. Ядро пересылает только свежие байты;
+  overlap никогда не уходит пиру второй раз (I13.1). Замена той же длины
+  применяется только к свежему хвосту.
+- Окно скользит по всему направлению и сбрасывается на границах сообщений.
+  Разрез на три части собирается, когда окно покрывает все предыдущие байты;
+  именно `CapOverlap` позволяет секции дойти до гостя.
+- Overlap — только детекция. Ядро не может переписать уже ушедшие байты,
+  поэтому гость, нашедший совпадение с overlap, обязан вернуть запрет (I13.3).
+  Holdback в этом режиме отсутствует: `holdback_bytes` — отдельный opt-in
+  механизм для маскирования, его нет в текущем релизе.
+- Секрет длиннее окна можно пропустить. Детекция на исчерпывающей матрице
+  разрезов полна для секрета длины L при `overlap_bytes >= L - 1`; при более
+  коротком окне число промахов зависит от размера последней части, а предел
+  документирован как 64 байта.
+- У `body_mode: buffered` нет границы блока, поэтому он отвергается вместе с
+  `overlap_bytes > 0`. `chunked: decode` и `sse: events` сохраняют свой
+  фрейминг; overlap применяется к событиям тела фаз 2 и 4, но не к SSE-событиям
+  фазы 6.
+- `plugins/examples/secret_redact/` покрывает и этот режим: если событие тела
+  не является единственным буферным `First | Last`, гость сканирует общий
+  payload на объявленный ключ и запрещает полное или разрезанное совпадение.
+  В его фикстурах есть ключ, разрезанный между двумя блоками.
+
 ## Тела целиком в буферном режиме
 
 `body_mode: buffered` делает единицей инспекции всё тело сообщения. Ядро
@@ -226,9 +268,9 @@ plugin:
   framing через `Content-Length`; `Transfer-Encoding` отвергается до чтения
   тела.
 - У листенера ровно один механизм тела. `buffered` нельзя совмещать с
-  `chunked: decode`, `sse: events` и `mutation_policy: replace`.
-  `overlap_bytes` и `holdback_bytes` в текущем релизе отсутствуют, настроить
-  их нельзя. `max_buffered_body` принимается только вместе с `buffered`.
+  `chunked: decode`, `sse: events`, `mutation_policy: replace` и
+  `overlap_bytes > 0`. `holdback_bytes` в текущем релизе отсутствует, настроить
+  его нельзя. `max_buffered_body` принимается только вместе с `buffered`.
 - Память ограничена на направление: `max_buffered_body` плюс один буфер
   замены. IN-окно — это большее из 40 КиБ (минимум для framed-заголовков) и
   `max_buffered_body + 4224`; OUT-окно равно `max_buffered_body + 4224`. Гость
@@ -245,7 +287,9 @@ plugin:
 - `plugins/examples/secret_redact/` — эталонный гость: маскирует объявленные
   строковые поля JSON (`password`, `token`, `secret`, `api_key`,
   `authorization`, `access_token`, `refresh_token`) во всём теле, сохраняет
-  длину тела и отклоняет структурно некорректное тело. Гость написан на
+  длину тела и отклоняет структурно некорректное тело. При включённом
+  `overlap_bytes` он работает как детектор: сканирует `overlap + fresh` и
+  запрещает разрезанное или полное совпадение ключа. Гость написан на
   `wg-sdk`; его `.wasm` собран с `wg_sdk::plugin!` под лимит сообщения
   32 КиБ.
 
@@ -282,7 +326,9 @@ wasmgate plugin new  my_guard --dir plugins
 `flags`, `state`, `conn` и `counters` опциональны. Для фикстуры
 `request_body` или `response_body`, проверяющей замену тела целиком, задайте
 `"body_replace": true`: раннер добавит план-бит `InspectBodyReplace` и примет
-OUT-секцию 11 от гостя с `CapBodyReplace`. Если задан `headers`, `block` может
+OUT-секцию 11 от гостя с `CapBodyReplace`. Поле `"overlap"` (base64) задаёт
+префикс секции 7; раннер добавит `CapOverlap` в требуемые возможности. Если
+задан `headers`, `block` может
 быть пустым или содержать только стартовую строку; строки заголовков
 добавляются до построения host-индекса. `expect` сравнивает вердикт и
 указанные `mutation`, `body_replace` или `state`. `plugin test` печатает
@@ -331,7 +377,8 @@ fn handle(ctx: &mut Ctx<'_>) -> Verdict {
 | API | Назначение |
 |---|---|
 | `plugin!(caps, policy[, in_len, out_len])` | Экспорты, panic handler, окна IN/OUT |
-| `Ctx` | `phase()`, `flags()`, `body()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `Ctx` | `phase()`, `flags()`, `body()`, `fresh()`, `overlap()`, `payload()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `Payload` | `overlap()`, `fresh()`, `byte()`, `find()`, `find_ci()`, `contains()`; поиск через границу overlap |
 | `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `state`, `allow`, `deny` |
 | `Verdict` | `ALLOW`, `DENY`, `route(index)` |
 | `matcher::Matcher` | Поиск по нескольким подстрокам без аллокаций: `find`, `matches`, варианты без учёта регистра |

@@ -193,6 +193,48 @@ trailing event is forwarded but not dispatched. A listener with
 `chunked: decode` or `sse: events` always runs the per-message session loop,
 even with `head_policy: first`.
 
+## Cross-unit detection (overlap)
+
+`overlap_bytes` keeps the last N fresh body bytes of each direction and prepends
+them to the next body event. A guest can then match a pattern that crosses a
+read or chunk boundary without carrying its own prefix. The value is 0 (the
+default) or 1..64, requires `body_policy`, and requires a guest declaring
+`CapOverlap` (bit 11); a module without the bit is refused at load.
+
+```yaml
+plugin:
+  path: "../plugins/examples/secret_redact/secret_redact.wasm"
+  data_mode: http
+  head_policy: each
+  body_policy: both
+  overlap_bytes: 32          # 0 (default) .. 64
+  hook_budget_per_conn: 250ms
+```
+
+- The guest sees one contiguous blob: the first `overlap_bytes`-bounded prefix
+  was already forwarded, the rest is fresh. The kernel forwards only the fresh
+  bytes; overlap is never sent to the peer a second time (I13.1). A same-length
+  replacement applies to the fresh tail only.
+- The window slides over the whole direction and resets at message boundaries.
+  A three-way split is reassembled when the window covers every earlier byte;
+  `CapOverlap` is what lets the section travel to the guest.
+- Overlap is detection-only. The kernel cannot rewrite bytes that already left
+  the proxy, so a guest that finds a match touching the overlap must return a
+  deny (I13.3). There is no holdback in this mode: `holdback_bytes` is a
+  separate opt-in mechanism for masking and is not part of this release.
+- A secret longer than the window can be missed. Detection over an exhaustive
+  split matrix is complete for a secret of length L when
+  `overlap_bytes >= L - 1`; with a shorter window the miss count follows the
+  final-part size, and the limit is documented as 64 bytes.
+- `body_mode: buffered` has no unit boundary and is refused with
+  `overlap_bytes > 0`. `chunked: decode` and `sse: events` keep their framing;
+  overlap applies to phase 2 and phase 4 body events, not to phase 6 SSE
+  events.
+- `plugins/examples/secret_redact/` also covers this mode: when a body event is
+  not the single `First | Last` buffered event, it scans the combined payload
+  for a declared key and denies a split or complete match. Its fixtures include
+  a key cut across two units.
+
 ## Buffered whole-message bodies
 
 `body_mode: buffered` makes one complete message body the unit of inspection.
@@ -223,8 +265,8 @@ plugin:
   only supported framing in this mode; `Transfer-Encoding` is refused before
   the body is read.
 - A listener has exactly one body mechanism. `buffered` cannot be combined
-  with `chunked: decode`, `sse: events` or `mutation_policy: replace`.
-  `overlap_bytes` and `holdback_bytes` are not part of this release and cannot
+  with `chunked: decode`, `sse: events`, `mutation_policy: replace` or
+  `overlap_bytes > 0`. `holdback_bytes` is not part of this release and cannot
   be configured. `max_buffered_body` is accepted only with `buffered`.
 - Memory is bounded per direction by `max_buffered_body` plus one replacement
   buffer. The IN window is the larger of 40 KiB (the framed header minimum) and
@@ -242,9 +284,10 @@ plugin:
 - `plugins/examples/secret_redact/` is the conformance guest: it masks declared
   JSON string fields (`password`, `token`, `secret`, `api_key`,
   `authorization`, `access_token`, `refresh_token`) in a whole body, preserves
-  the body length, and denies a structurally malformed body. It is written on
-  `wg-sdk`; its `.wasm` is built with `wg_sdk::plugin!` for a 32 KiB message
-  limit.
+  the body length, and denies a structurally malformed body. With
+  `overlap_bytes` it switches to detection: it scans `overlap + fresh` and
+  denies a split or complete key match. It is written on `wg-sdk`; its `.wasm`
+  is built with `wg_sdk::plugin!` for a 32 KiB message limit.
 
 ## Run a plugin locally
 
@@ -279,7 +322,9 @@ A fixture names the phase and carries the event block as base64:
 `state`, `conn` and `counters` are optional. A `request_body` or
 `response_body` fixture that exercises whole-body replacement sets
 `"body_replace": true`; the runner then adds the `InspectBodyReplace` plan bit
-and accepts OUT section 11 from a guest declaring `CapBodyReplace`. When
+and accepts OUT section 11 from a guest declaring `CapBodyReplace`. A body
+fixture may set `"overlap"` (base64) to exercise the section 7 prefix; the
+runner adds `CapOverlap` to the required capabilities. When
 `headers` is present, `block` may be empty or hold only the start line; the
 runner appends the header lines before building the host index. `expect`
 compares the verdict and any listed `mutation`, `body_replace` or `state`.
@@ -330,7 +375,8 @@ the event.
 | API | Purpose |
 |---|---|
 | `plugin!(caps, policy[, in_len, out_len])` | Exports, panic handler, IN/OUT windows |
-| `Ctx` | `phase()`, `flags()`, `body()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `Ctx` | `phase()`, `flags()`, `body()`, `fresh()`, `overlap()`, `payload()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `Payload` | `overlap()`, `fresh()`, `byte()`, `find()`, `find_ci()`, `contains()`, searching across the overlap boundary |
 | `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `state`, `allow`, `deny` |
 | `Verdict` | `ALLOW`, `DENY`, `route(index)` |
 | `matcher::Matcher` | Allocation-free multi-pattern search: `find`, `matches`, case-insensitive variants |
