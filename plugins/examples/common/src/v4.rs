@@ -62,6 +62,12 @@ impl Flags {
     pub fn contains(self, flag: Self) -> bool {
         self.0 & flag.0 == flag.0
     }
+
+    /// Raw flag bits as received from the host. The SDK uses it to rebuild its
+    /// own flag view without matching each bit.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -449,12 +455,14 @@ struct StartLine<'a> {
     version: &'a [u8],
 }
 
+#[derive(Clone, Copy)]
 pub struct RequestLine<'a> {
     pub method: &'a [u8],
     pub target: &'a [u8],
     pub version: &'a [u8],
 }
 
+#[derive(Clone, Copy)]
 pub struct ResponseLine<'a> {
     pub version: &'a [u8],
     pub status: u16,
@@ -515,6 +523,13 @@ impl Output<'_> {
     /// Check the result: a replacement or state that does not fit isn't sent.
     pub fn write(&mut self, mutation: Option<&[u8]>, state: Option<&[u8]>) -> bool {
         encode_output(self.buf, mutation, state).is_some()
+    }
+
+    /// The complete OUT window. Higher-level SDKs encode their effects here
+    /// with [`encode_output`] or [`encode_body_replace`]; bytes written
+    /// directly are not validated.
+    pub fn window(&mut self) -> &mut [u8] {
+        self.buf
     }
 
     /// Replaces the complete message body of a buffered message. Requires
