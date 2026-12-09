@@ -136,6 +136,11 @@ upstream) is in [`01-local-demo`](../../deployments/scenarios/01-local-demo/).
 The upstream is only a test target: WasmGate remains an L4 TCP proxy and does not
 produce or route HTTP responses itself.
 
+Every implemented capability, plus the managed config path, is exercised by
+[`06-integration-matrix`](../../deployments/scenarios/06-integration-matrix/):
+it runs two backends, eight listeners and a scenario client that prints one
+pass or fail line per capability.
+
 For a consistent database copy while the CP runs:
 
 ```bash

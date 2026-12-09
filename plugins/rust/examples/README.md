@@ -3,8 +3,9 @@
 These Rust `no_std` guests are built for `wasm32-unknown-unknown` without WASI.
 The adjacent `.wasm` files are prebuilt; Rust is only needed to rebuild them.
 The [showcase config](../../configs/showcase.yaml) demonstrates the L4 and L7
-guests on loopback. They are examples, not a production authentication or WAF
-boundary.
+guests on loopback; the buffered `secret_redact` guest needs `body_mode:
+buffered` and is exercised by the [integration matrix](../../deployments/scenarios/06-integration-matrix/).
+They are examples, not a production authentication or WAF boundary.
 
 | Guest | Mode | Demonstrates |
 |---|---|---|
