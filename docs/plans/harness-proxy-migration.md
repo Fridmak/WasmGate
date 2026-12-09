@@ -824,7 +824,7 @@ MaxBufferedBody   int64  `yaml:"max_buffered_body"`    // bytes per message, bot
 
 **Risks.**
 - Request latency: the request is forwarded only after its body arrives. Mitigation: this is the documented trade
-  and it is measured (A22b); default `max_buffered_body` is small, and the mode is opt-in per listener.
+  and it is measured (A46); default `max_buffered_body` is small, and the mode is opt-in per listener.
 - A buffered response defeats streaming. Mitigation: per-direction selection is a documented follow-up; in this
   release `body_mode` applies to both directions, so SSE listeners stay `framed`.
 - Guest memory limits: a larger IN window needs more pages. Mitigation: I2d.5 with an explicit error, and the
@@ -843,12 +843,12 @@ MaxBufferedBody   int64  `yaml:"max_buffered_body"`    // bytes per message, bot
   latency from accumulation reported separately from per-event cost.
 
 **Acceptance.**
-- A22: zero body bytes of a denied or oversize buffered message reach the backend.
-- A22b: added latency (first body byte to first upstream byte) reported at three body sizes; memory per connection
+- A45: zero body bytes of a denied or oversize buffered message reach the backend.
+- A46: added latency (first body byte to first upstream byte) reported at three body sizes; memory per connection
   reported as bytes and as pages.
-- A22c: `secret_redact` masks every occurrence across the exhaustive offset matrix, and the `Content-Length`
+- A47: `secret_redact` masks every occurrence across the exhaustive offset matrix, and the `Content-Length`
   matches the rewritten body in every case.
-- A22d: L4 no-regression run passes; a `framed` listener's cost is unchanged.
+- A48: L4 no-regression run passes; a `framed` listener's cost is unchanged.
 
 ---
 
@@ -1060,7 +1060,7 @@ fresh bytes, exactly as in C13.
 **Risks.**
 - A guest that ignores the overlap section sees a duplicated prefix and may double-count. Mitigation: the cap bit
   and the plan check; the section is only sent to guests that declare `CapOverlap`, as in P4a.
-- A short final unit is held until EOF. Mitigation: measured (A23b); documented as tail latency, not per-byte
+- A short final unit is held until EOF. Mitigation: measured (A50); documented as tail latency, not per-byte
   latency.
 - Interaction with `max_body_bytes` and pipelining. Mitigation: the tail is part of the current message and is
   released before the next head is forwarded (I2b.1).
@@ -1076,11 +1076,11 @@ fresh bytes, exactly as in C13.
   tail measured against body size.
 
 **Acceptance.**
-- A23: zero leaked occurrences for every pattern with `holdback_bytes >= L - 1`; the measured leak count for
+- A49: zero leaked occurrences for every pattern with `holdback_bytes >= L - 1`; the measured leak count for
   smaller values matches `~L/B` within the test's tolerance.
-- A23b: added latency and memory reported for three body sizes; the tail latency is independent of body size.
-- A23c: `holdback_bytes: 0` replays the golden corpus with zero differences.
-- A23d: L4 no-regression run passes.
+- A50: added latency and memory reported for three body sizes; the tail latency is independent of body size.
+- A51: `holdback_bytes: 0` replays the golden corpus with zero differences.
+- A52: L4 no-regression run passes.
 
 ---
 
