@@ -211,8 +211,8 @@ plugin:
   hook_budget_per_conn: 250ms
 ```
 
-- The guest sees one contiguous blob: the first `overlap_bytes`-bounded prefix
-  was already forwarded, the rest is fresh. The kernel forwards only the fresh
+- The guest sees one contiguous blob: the first `overlap_len` bytes were
+  already forwarded, the rest is fresh. The kernel forwards only the fresh
   bytes; overlap is never sent to the peer a second time (I13.1). A same-length
   replacement applies to the fresh tail only.
 - The window slides over the whole direction and resets at message boundaries.
