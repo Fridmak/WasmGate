@@ -80,8 +80,8 @@ Line references are `path:line` at HEAD.
 Two more notes:
 
 - The stream guard documents its own gap: a signature split across reads is not detected
-  (`plugins/examples/stream_guard/src/lib.rs:2-3`). `http_body_guard` hand-rolls a rolling tail for the same
-  purpose (`plugins/examples/http_body_guard/src/lib.rs:14, 81-100`). This is the evidence for C13.
+  (`plugins/rust/examples/stream_guard/src/lib.rs:2-3`). `http_body_guard` hand-rolls a rolling tail for the same
+  purpose (`plugins/rust/examples/http_body_guard/src/lib.rs:14, 81-100`). This is the evidence for C13.
 - `AGENTS.md` forbids a second fallback. P2b adds `data_mode: http` beside `headers` for a bounded time;
   P2c removes `httpinspect.Exchange` in the same change-set that moves `headers` onto Session. No runtime
   switch between the two stays in the tree.
@@ -174,7 +174,7 @@ Interfaces are exported signatures. "Owns" lists state or invariants that only t
 - Interface: `NewStateSlot(capacity) (*Slot, error)`, `Bytes()`, `Commit([]byte) error`, `Reset()` (`state.go:20-67`).
 - Owns: the capacity ceiling (`state.go:8`). Not thread-safe; the owner serializes access.
 
-**plugins/examples/common** (Rust SDK, `wg-common`)
+**plugins/rust/examples/common** (Rust SDK, `wg-common`)
 - Role: no_std guest side of the envelope and export macros.
 - Interface: `wg_v4_metadata!`, `wg_v4_plugin!` (`v4.rs:525-578`); `Event::parse` (`:207`); `Output::write` (`:387`); `encode_output` (`:424`).
 - Owns: IN and OUT window sizes (`v4.rs:466-469`). `invoke` refuses flag bits outside 0x1f (`v4.rs:493`). Unknown IN sections skipped (`v4.rs:271`).
@@ -337,7 +337,7 @@ Rules:
 - `Plan` stays `uint8`: bit 64 (P3) is 1<<6 and bit 128 (P2d, `InspectBodyReplace`) is 1<<7. After P2d the
   `uint8` is full: any further plan bit requires widening `Plan` to `uint16`, which is an ABI change with its own
   PR. P3 extends `Validate`, the `known` mask, `Has`, `HasEventPhases` and `RequiredCaps`
-  (`plan.go:37-133`) for bit 64; P2d does the same for bit 128. `plugins/examples/http_body_guard/src/lib.rs` has
+  (`plan.go:37-133`) for bit 64; P2d does the same for bit 128. `plugins/rust/examples/http_body_guard/src/lib.rs` has
   an exhaustive `match call.phase` that must gain every new variant.
 - Plan bit 128 (`InspectBodyReplace`) requires `InspectRequestBody` or `InspectResponseBody` and excludes
   `InspectSSEEvents`.
@@ -419,7 +419,7 @@ listeners:
       key_file: key.pem
       alpn: [http/1.1]              # optional, empty = no NextProtos (default); P6
     plugin:
-      path: ../plugins/examples/http_body_guard/http_body_guard.wasm
+      path: ../plugins/rust/examples/http_body_guard/http_body_guard.wasm
       data_mode: http               # once | headers | stream | http
       head_policy: each             # first (default) | each  (http only)
       chunked: reject               # reject (default) | decode  (http; decode from P3)
@@ -795,8 +795,8 @@ No holdback (P4d): buffering is the alternative to holdback, not an addition.
   overhead when buffered; `validateExports` accepts the new plan bit.
 - `internal/proxy/runtime/registry.go`, `plan_test.go`: `body_mode: buffered` mapping and cap check.
 - `internal/config/listener_config.go:56-65, 246-300`: `body_mode`, `max_buffered_body`; rules from section 3.8.
-- `plugins/examples/common/src/v4.rs`: `Event::whole_body()` and `Output::body_replace(body)`.
-- `plugins/examples/secret_redact/` (new guest): masks a set of declared patterns in a whole JSON body, plus a
+- `plugins/rust/examples/common/src/v4.rs`: `Event::whole_body()` and `Output::body_replace(body)`.
+- `plugins/rust/examples/secret_redact/` (new guest): masks a set of declared patterns in a whole JSON body, plus a
   `cargo test` suite. This guest is the conformance target for C15 and the reference for the SDK track (P7).
 - Docs (en and ru): `plugins.md`, `configuration.md`, `plugin-abi-v4.md`.
 
@@ -866,7 +866,7 @@ MaxBufferedBody   int64  `yaml:"max_buffered_body"`    // bytes per message, bot
 - `internal/plugin/abi4/plan/plan.go:14-20, 37-96, 120-133`: `PhaseSSEEvent = 6`; plan bit `InspectSSEEvents = 64`; `CapSSEEvents = 1<<13`; `Validate` rules.
 - `internal/plugin/abi4/engine/load.go:12-95`: `validateExports` accepts the phase; `RequiredCaps` includes `CapSSEEvents` when the plan has the bit.
 - `internal/config/listener_config.go`: `chunked: decode`, `sse: events`.
-- `plugins/examples/common/src/v4.rs`: `Phase::SseEvent = 6`.
+- `plugins/rust/examples/common/src/v4.rs`: `Phase::SseEvent = 6`.
 - Docs (en and ru): `plugin-abi-v4.md` (phase and cap tables), `plugins.md`, `configuration.md`.
 
 **Interface changes.**
@@ -919,8 +919,8 @@ type Segment struct{ WireOff, PayloadOff, Len int } // filled only when mutation
 - `internal/plugin/abi4/envelope/parse.go:22-84`: parse section 7; `overlap_len <= blob_len`.
 - `internal/plugin/abi4/engine/api.go:13-63`: aliases.
 - `internal/proxy/session/loop.go`: keeps the last `overlap_bytes` fresh bytes per direction (fixed array sized to the maximum).
-- `plugins/examples/common/src/v4.rs`: `Event::overlap_len()`, `Event::fresh()`.
-- `plugins/examples/secret_redact/` (new crate, `#![no_std]`); `plugins/examples/Cargo.toml` (workspace member); `plugins/examples/README.md` (count of reference guests).
+- `plugins/rust/examples/common/src/v4.rs`: `Event::overlap_len()`, `Event::fresh()`.
+- `plugins/rust/examples/secret_redact/` (new crate, `#![no_std]`); `plugins/rust/examples/Cargo.toml` (workspace member); `plugins/rust/examples/README.md` (count of reference guests).
 - Docs (en and ru).
 
 **Invariants and enforcers.**
@@ -957,8 +957,8 @@ type Segment struct{ WireOff, PayloadOff, Len int } // filled only when mutation
 - `internal/proxy/session/loop.go`: applies spans for allow only, on body phases only.
 - `internal/proxy/runtime/registry.go:68-115`: `mutation_policy: redact` contributes `CapSpans` to `RequiredCaps`.
 - `internal/config/listener_config.go`: `redact` value and rules.
-- `plugins/examples/common/src/v4.rs`: `Output::spans(&[(u32, u32)])`; `encode_output_ex` with a parts struct; `encode_output` (`v4.rs:424`) stays as a wrapper.
-- `plugins/examples/secret_redact/`: uses spans.
+- `plugins/rust/examples/common/src/v4.rs`: `Output::spans(&[(u32, u32)])`; `encode_output_ex` with a parts struct; `encode_output` (`v4.rs:424`) stays as a wrapper.
+- `plugins/rust/examples/secret_redact/`: uses spans.
 - Docs (en and ru).
 
 **Invariants and enforcers.**
@@ -996,7 +996,7 @@ type Segment struct{ WireOff, PayloadOff, Len int } // filled only when mutation
 - `internal/proxy/redact/headerops.go`, `headerops_test.go` (new): `ApplyHeaderOps(head []byte, idx []envelope.Ent, ops []Op) ([]byte, error)`; re-parses the rebuilt head with `envelope.SplitHeaders`.
 - `internal/proxy/session/loop.go`: rebuilt head replaces the head unit before forwarding.
 - `internal/config/listener_config.go`: `header_ops` (`http` only).
-- `plugins/examples/common/src/v4.rs`: `Output::header_ops(&[HeaderOp])`.
+- `plugins/rust/examples/common/src/v4.rs`: `Output::header_ops(&[HeaderOp])`.
 - Docs (en and ru).
 
 **Invariants and enforcers.**
@@ -1101,7 +1101,7 @@ fresh bytes, exactly as in C13.
 - `internal/ratelimit/window.go`: read-only accessors `Count(ip, now)` and `Concurrent(ip)` (no behaviour change).
 - `internal/plugin/abi4/envelope/envelope.go`: `Event.Counters` written as section 8 (outside the arena); `parse.go` parses it.
 - `internal/plugin/abi4/engine/dispatch.go`: drop `Event.Conn` when the guest lacks `CapConnInfo`, and drop `Event.Counters` when it lacks `CapRateCounters` (I5.1, I10.1).
-- `plugins/examples/common/src/v4.rs`: `Event::conn()`, `Event::counters()`, and `payload_len()` (min of
+- `plugins/rust/examples/common/src/v4.rs`: `Event::conn()`, `Event::counters()`, and `payload_len()` (min of
   SNIOff and ALPNOff) so guests that scan the blob skip metadata.
 - Docs (en and ru): `plugin-abi-v4.md` (the "not emitted by the current proxy" line is removed; counters documented).
 
@@ -1184,8 +1184,8 @@ ConnInfo flags: bit 0 SNI present, bit 1 ALPN present, bit 2 TLS terminated, bit
 **Delivery split (2026-12-08).** P7 ships in two parts because the development environment has no Rust
 toolchain (`cargo` and `rustc` are absent), and unverified Rust must not enter a branch:
 - **P7a, Go only:** `internal/plugindev`, the `wasmgate plugin run|test|new` subcommands and
-  `plugins/template/`. Tested end to end against the committed `.wasm` guests.
-- **P7b, Rust SDK:** `plugins/sdk/` (`wg-sdk`) and the rewritten `secret_redact` example. Requires a toolchain
+  `plugins/rust/template/`. Tested end to end against the committed `.wasm` guests.
+- **P7b, Rust SDK:** `plugins/rust/sdk/` (`wg-sdk`) and the rewritten `secret_redact` example. Requires a toolchain
   run on Linux or CI; accepted only when `cargo test` and the import-section check pass there.
 
 **Goal.** Make a plugin writable without reading the ABI document: a `no_std` SDK that provides policy primitives,
@@ -1196,14 +1196,14 @@ phase and never touches the hot path.
 bridge to the host. Every primitive it offers must be expressible with the existing IN/OUT sections.
 
 **Files.**
-- `plugins/sdk/` (new Go module-free Rust workspace member `wg-sdk`): `Ctx`, `Out`, `Verdict`, `Phase`,
+- `plugins/rust/sdk/` (new Go module-free Rust workspace member `wg-sdk`): `Ctx`, `Out`, `Verdict`, `Phase`,
   `plugin!` macro generating the exports and the panic handler, typed state wrapper, `matcher` (multi-pattern,
   allocation-free), `json::strings` (string literal iteration with escape handling), `Body` view for buffered
   mode, and a native test harness so the same policy function runs under `cargo test` without wasm.
 - `cmd/wasmgate/plugin.go` (new subcommand): `wasmgate plugin run --wasm X --phase request_body --input file
   [--trace]`, `wasmgate plugin test --wasm X --fixtures dir`, `wasmgate plugin new NAME`.
-- `plugins/template/` (new): a minimal guest, its `Cargo.toml`, `.cargo/config.toml`, a fixture and a test.
-- `plugins/examples/secret_redact/` (from P2d) is rewritten on the SDK; `plugins/examples/http_body_guard/` keeps
+- `plugins/rust/template/` (new): a minimal guest, its `Cargo.toml`, `.cargo/config.toml`, a fixture and a test.
+- `plugins/rust/examples/secret_redact/` (from P2d) is rewritten on the SDK; `plugins/rust/examples/http_body_guard/` keeps
   the raw-`wg-common` implementation as the low-level reference, so both levels stay documented.
 - Docs (en and ru): `plugins.md` gains a "write a plugin" walkthrough; `plugin-abi-v4.md` stays the wire contract.
 
@@ -1388,7 +1388,7 @@ P7c (lifecycle in the Rust SDK) and P8b touch disjoint directories and can run t
 | C6 | `body_policy` makes the connection one framed exchange; both sockets close after the first final response | `exchange.go:49-52`; `docs/en/plugins.md:40-44` |
 | C7 | Config refusals: SNI passthrough with headers; `route_pools` with `stream`; `body_policy` without `headers`; `mutation_policy: replace` without `body_policy` | `listener_config.go:261-263, 267-269, 270-278, 279-287` |
 | C8 | Metric names and meanings: `wasmgate_plugin_header_incomplete_total`, `wasmgate_connections_plugin_rejected_total` | `docs/en/metrics.md:53-55` |
-| C9 | Reference guests `http_guard` and `http_body_guard` give the same verdicts and bytes | `plugins/examples/` |
+| C9 | Reference guests `http_guard` and `http_body_guard` give the same verdicts and bytes | `plugins/rust/examples/` |
 | C10 | `headers` valid in every phase; no new key required | section 3.8 |
 
 Changes the release introduces for `headers` (not neutral, all documented):

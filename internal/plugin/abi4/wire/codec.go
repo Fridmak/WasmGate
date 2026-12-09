@@ -23,16 +23,21 @@ const (
 	SectionBodyReplace = 11
 )
 
+// SectionView is one validated entry of the envelope section table.
 type SectionView struct {
 	Kind, Off, Size int
 	Count           uint32
 }
 
+// Bytes returns the section payload inside win. The returned slice is capped
+// so an append cannot write past the section.
 func (s SectionView) Bytes(win []byte) []byte {
 	end := s.Off + s.Size
 	return win[s.Off:end:end]
 }
 
+// SectionTable is the parsed header and section table of one envelope. Every
+// view it holds has been bounds-checked against the window it came from.
 type SectionTable struct {
 	Total, ArenaOff, ArenaEnd int
 	N                         int
@@ -46,6 +51,10 @@ func within(off, length, base, limit uint64) bool {
 	return length <= limit-off
 }
 
+// ReadSectionTable parses and bounds-checks the header and section table of one
+// envelope whose magic is expected to equal magic. It returns false on any
+// malformed length, ordering or overlap; callers treat that as a corrupt
+// envelope and fail closed.
 func ReadSectionTable(win []byte, magic uint32) (SectionTable, bool) {
 	le := binary.LittleEndian
 	if len(win) < HeaderLen || le.Uint32(win) != magic || le.Uint16(win[4:]) != 1 ||

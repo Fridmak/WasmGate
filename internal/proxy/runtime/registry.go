@@ -53,13 +53,20 @@ type cachedPlugin struct {
 	v4 *abi4.Engine
 }
 
+// PluginMode is the resolved inspection mode of one listener. It is computed
+// once per snapshot so the data path never parses configuration strings.
 type PluginMode uint8
 
 const (
+	// PluginLifecycle runs only the L4 on_accept and on_close hooks.
 	PluginLifecycle PluginMode = iota
+	// PluginHeaders inspects one HTTP/1 request head before dialing.
 	PluginHeaders
+	// PluginOnce inspects the first opaque client read before dialing.
 	PluginOnce
+	// PluginStream inspects every opaque read in both directions.
 	PluginStream
+	// PluginHTTP inspects HTTP/1 messages per exchange on one connection.
 	PluginHTTP
 )
 

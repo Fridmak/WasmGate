@@ -12,11 +12,17 @@ import (
 type Phase uint32
 
 const (
-	PhaseRequestHeaders  Phase = 1
-	PhaseRequestBody     Phase = 2
+	// PhaseRequestHeaders carries one complete request head and its index.
+	PhaseRequestHeaders Phase = 1
+	// PhaseRequestBody carries one unit of a request body.
+	PhaseRequestBody Phase = 2
+	// PhaseResponseHeaders carries one complete response head and its index.
 	PhaseResponseHeaders Phase = 3
-	PhaseResponseBody    Phase = 4
-	PhaseOpaqueStream    Phase = 5
+	// PhaseResponseBody carries one unit of a response body.
+	PhaseResponseBody Phase = 4
+	// PhaseOpaqueStream carries one opaque read in either direction; the
+	// direction is encoded in Flags.
+	PhaseOpaqueStream Phase = 5
 	// PhaseSSEEvent carries one complete text/event-stream event from the
 	// response direction. It is emitted only for a listener that opts into
 	// sse: events and a guest that declares CapSSEEvents.
@@ -27,12 +33,18 @@ const (
 type Flags uint32
 
 const (
+	// FlagFirst marks the first unit of one message or of one opaque sequence.
 	FlagFirst Flags = 1 << iota
+	// FlagLast marks the final unit of a message.
 	FlagLast
+	// FlagTruncated marks a unit produced by a short read. The guest sees the
+	// bytes, but its effects are never applied and nothing of the unit is
+	// forwarded.
 	FlagTruncated
-	// Direction bits are set on opaque-stream events. They are deliberately
-	// part of Flags so the envelope shape does not need another field.
+	// FlagClientToServer marks an opaque unit read from the client.
 	FlagClientToServer
+	// FlagServerToClient marks an opaque unit read from the upstream. The
+	// direction bits are part of Flags so the envelope needs no second field.
 	FlagServerToClient
 )
 
@@ -41,10 +53,15 @@ const (
 type Plan uint8
 
 const (
+	// InspectRequestHeaders dispatches phase 1 for every inspected request head.
 	InspectRequestHeaders Plan = 1 << iota
+	// InspectRequestBody dispatches phase 2 for request body units.
 	InspectRequestBody
+	// InspectResponseHeaders dispatches phase 3 for response heads.
 	InspectResponseHeaders
+	// InspectResponseBody dispatches phase 4 for response body units.
 	InspectResponseBody
+	// InspectOpaqueStream dispatches phase 5 for opaque reads.
 	InspectOpaqueStream
 	// InspectLifecycle enables the L4 on_accept/on_close hooks. It is valid
 	// alone for a connection-level listener; it does not use the envelope.
@@ -151,12 +168,20 @@ func (p Plan) RequiredCaps() Caps {
 type Caps uint64
 
 const (
+	// CapBlob declares the IN blob section: the event bytes the guest sees.
 	CapBlob Caps = 1 << iota
+	// CapHeaderIndex declares the IN header index section.
 	CapHeaderIndex
+	// CapStartLine declares the IN start-line section.
 	CapStartLine
+	// CapConnInfo declares the IN connection-info section, sent on pre-dial
+	// events only.
 	CapConnInfo
+	// CapStateIn declares that the guest accepts the IN state section.
 	CapStateIn
+	// CapStateOut declares that the guest may return the OUT state section.
 	CapStateOut
+	// CapOpaque declares that the guest inspects opaque stream chunks.
 	CapOpaque
 	// CapMutation allows a guest to return an OUT mutation envelope. It is
 	// never implied by a phase; the module and host must opt in explicitly.
@@ -187,8 +212,11 @@ func (c Caps) Has(need Caps) bool { return c&need == need }
 type Verdict int32
 
 const (
+	// VerdictAllow accepts the event; the unit is forwarded as inspected.
 	VerdictAllow Verdict = 0
-	VerdictDeny  Verdict = 1
+	// VerdictDeny rejects the event; the connection closes with nothing of the
+	// failing unit forwarded.
+	VerdictDeny Verdict = 1
 )
 
 // ValidateVerdict rejects unknown values. 0 and 1 are allow/deny; values >=2
