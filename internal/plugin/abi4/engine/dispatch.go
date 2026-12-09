@@ -58,7 +58,7 @@ func (e *Engine) validateEvent(ctx context.Context, phase Phase, flags Flags, ev
 	if flags&(FlagClientToServer|FlagServerToClient) == (FlagClientToServer | FlagServerToClient) {
 		return errors.New("abi4: event cannot carry both directions")
 	}
-	if len(ev.Block) == 0 && len(ev.Overlap) == 0 {
+	if len(ev.Block) == 0 && len(ev.Overlap) == 0 && !allowedEmptyEvent(phase, flags) {
 		return errors.New("abi4: empty event")
 	}
 	if len(ev.Overlap) != 0 {
@@ -82,6 +82,22 @@ func (e *Engine) validateEvent(ctx context.Context, phase Phase, flags Flags, ev
 		return errors.New("abi4: overlap requires CapOverlap")
 	}
 	return nil
+}
+
+// allowedEmptyEvent reports whether an event with no payload bytes is
+// meaningful. A body or SSE stream ends with a zero-length Last unit: the
+// terminating chunk of a chunked body, or the end of an event stream. That
+// unit carries the message boundary, not bytes, and the guest needs it to close
+// its state. Every other empty event is a caller bug.
+func allowedEmptyEvent(phase Phase, flags Flags) bool {
+	if flags&FlagLast == 0 {
+		return false
+	}
+	switch phase {
+	case PhaseRequestBody, PhaseResponseBody, PhaseSSEEvent:
+		return true
+	}
+	return false
 }
 
 // OnEventResult invokes on_event and, when the module opted into output caps,
