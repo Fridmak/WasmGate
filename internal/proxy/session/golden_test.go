@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -124,7 +125,7 @@ func planForBody(p BodyPolicy) abi4.Plan {
 // bodies after a head, which the per-message session correctly does not do.
 func TestAdaptersGoldenTranscripts(t *testing.T) {
 	cases := loadGoldenNoop(t)
-	for _, adapter := range []string{"framed", "head-only"} {
+	for _, adapter := range []string{"framed", "head-only", "buffered"} {
 		adapter := adapter
 		t.Run(adapter, func(t *testing.T) {
 			for _, tr := range cases {
@@ -153,7 +154,11 @@ func replayGolden(t *testing.T, tr goldenTranscript, adapter string) {
 	if adapter == "head-only" {
 		body = BodyNone
 	}
-	eng := &fakeEngine{plan: planForBody(body)}
+	plan := planForBody(body)
+	if adapter == "buffered" {
+		plan |= abi4.InspectBodyReplace
+	}
+	eng := &fakeEngine{plan: plan}
 	o := Options{
 		HeadPolicy:     HeadEach,
 		StateScope:     ScopeMessage,
@@ -161,6 +166,10 @@ func replayGolden(t *testing.T, tr goldenTranscript, adapter string) {
 		MaxHeader:      tr.Plugin.MaxHeaderBytes,
 		MaxBody:        tr.Plugin.MaxBodyBytes,
 		InspectTimeout: time.Duration(tr.Plugin.InspectTimeoutMS) * time.Millisecond,
+	}
+	if adapter == "buffered" {
+		o.BodyMode = BodyBuffered
+		o.MaxBufferedBody = tr.Plugin.MaxBodyBytes
 	}
 	sess, err := New(context.Background(), eng, o, 1, nil)
 	if err != nil {
@@ -183,6 +192,14 @@ func replayGolden(t *testing.T, tr goldenTranscript, adapter string) {
 
 	backendDone := make(chan []byte, 1)
 	go func() {
+		// Read the request before answering. A buffered request head is
+		// withheld until its body verdict, so a response written first would
+		// race the request direction and close the session before the backend
+		// sees the request. Real backends answer a request they received.
+		var got []byte
+		if len(wantBackend) > 0 {
+			got, _ = readOneRequest(h.backend)
+		}
 		if len(backendBytes) > 0 {
 			_, _ = h.backend.Write(backendBytes)
 		}
@@ -192,7 +209,7 @@ func replayGolden(t *testing.T, tr goldenTranscript, adapter string) {
 			_ = tc.CloseWrite()
 		}
 		raw, _ := io.ReadAll(h.backend)
-		backendDone <- raw
+		backendDone <- append(got, raw...)
 	}()
 	gotClient, readErr := io.ReadAll(h.client)
 	if readErr != nil {
@@ -202,12 +219,66 @@ func replayGolden(t *testing.T, tr goldenTranscript, adapter string) {
 	if out.result.Tx > 0 && len(wantBackend) == 0 {
 		t.Fatalf("session forwarded %d request bytes for a refused transcript", out.result.Tx)
 	}
-	if got := <-backendDone; !bytes.Equal(got, wantBackend) {
-		t.Fatalf("proxy_to_backend mismatch\n got %q\nwant %q", got, wantBackend)
+	gotBackend := <-backendDone
+	headReq := bytes.HasPrefix(clientBytes, []byte("HEAD "))
+	inspectReq := body == BodyRequest || body == BodyBoth
+	inspectResp := body == BodyResponse || body == BodyBoth
+	shortReq := adapter == "buffered" && inspectReq && bodyShorterThanDeclared(clientBytes, false)
+	shortResp := adapter == "buffered" && inspectResp && bodyShorterThanDeclared(backendBytes, headReq)
+	if shortReq {
+		// A buffered message holds every body byte until the verdict, so an
+		// incomplete body is never forwarded (I2d.1). The framed legacy path
+		// forwarded the partial read; that is the documented difference.
+		if len(gotBackend) != 0 {
+			t.Fatalf("buffered session forwarded %d bytes of a short body", len(gotBackend))
+		}
+	} else if !bytes.Equal(gotBackend, wantBackend) {
+		t.Fatalf("proxy_to_backend mismatch\n got %q\nwant %q", gotBackend, wantBackend)
 	}
 	if bytes.Equal(backendBytes, wantClient) {
-		if !bytes.Equal(gotClient, wantClient) {
+		if shortResp {
+			if len(gotClient) != 0 {
+				t.Fatalf("buffered session forwarded %d bytes of a short response body", len(gotClient))
+			}
+		} else if !bytes.Equal(gotClient, wantClient) {
 			t.Fatalf("proxy_to_client mismatch\n got %q\nwant %q", gotClient, wantClient)
 		}
 	}
+}
+
+// bodyShorterThanDeclared reports whether msg carries fewer body bytes than its
+// single Content-Length header announces. headReq and the response status are
+// honoured: HEAD, 204, 205, 304 and 1xx never carry the announced body. It is
+// used to distinguish a truncated transport read from a complete identity
+// message.
+func bodyShorterThanDeclared(msg []byte, headReq bool) bool {
+	end := bytes.Index(msg, []byte("\r\n\r\n"))
+	if end < 0 {
+		return false
+	}
+	head := msg[:end+4]
+	if headReq {
+		return false
+	}
+	if bytes.HasPrefix(head, []byte("HTTP/1.")) {
+		if len(head) < 12 {
+			return false
+		}
+		status, err := strconv.Atoi(string(head[9:12]))
+		if err != nil || (status >= 100 && status < 200) || status == 204 || status == 205 || status == 304 {
+			return false
+		}
+	}
+	for _, line := range bytes.Split(head, []byte("\r\n")) {
+		name, value, ok := bytes.Cut(line, []byte(":"))
+		if !ok || !bytes.EqualFold(bytes.TrimSpace(name), []byte("content-length")) {
+			continue
+		}
+		n, err := strconv.Atoi(string(bytes.TrimSpace(value)))
+		if err != nil {
+			return false
+		}
+		return len(msg)-(end+4) < n
+	}
+	return false
 }
