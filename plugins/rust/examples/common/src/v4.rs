@@ -13,6 +13,7 @@ pub const CAP_STATE_OUT: i64 = 1 << 5;
 pub const CAP_OPAQUE: i64 = 1 << 6;
 pub const CAP_MUTATION: i64 = 1 << 7;
 pub const CAP_LIFECYCLE: i64 = 1 << 8;
+pub const CAP_SPANS: i64 = 1 << 9;
 pub const CAP_OVERLAP: i64 = 1 << 11;
 pub const CAP_RATE_COUNTERS: i64 = 1 << 12;
 pub const CAP_SSE_EVENTS: i64 = 1 << 13;
@@ -86,6 +87,11 @@ const MAX_SECTIONS: usize = 8;
 const MAX_ENTRIES: usize = 8192;
 const MAX_PAYLOAD: usize = 1 << 30;
 const MAX_OVERLAP: usize = 64;
+/// Maximum number of records in one OUT section 9 (spans) payload.
+pub const MAX_SPANS: usize = 128;
+/// Maximum length in bytes of one span record.
+pub const MAX_SPAN_LEN: usize = 1024;
+const SPAN_RECORD: usize = 8;
 const ENTRY_LEN: usize = 16;
 const START_LEN: usize = 24;
 const CONN_LEN: usize = 80;
@@ -98,6 +104,7 @@ const SEC_STATE: u16 = 5;
 const SEC_MUTATION: u16 = 6;
 const SEC_OVERLAP: u16 = 7;
 const SEC_COUNTERS: u16 = 8;
+const SEC_SPANS: u16 = 9;
 const SEC_BODY_REPLACE: u16 = 11;
 
 fn view(raw: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
@@ -587,6 +594,24 @@ impl Output<'_> {
     pub fn body_replace(&mut self, body: &[u8]) -> bool {
         encode_body_replace(self.buf, body).is_some()
     }
+
+    /// Marks body ranges to mask in place through OUT section 9. Each record is
+    /// `(offset, len)` inside the event body; the kernel preserves the length.
+    /// Requires `CAP_SPANS` and a listener with `mutation_policy: redact`.
+    /// Check the result: invalid records or a section that does not fit the
+    /// OUT window aren't sent.
+    pub fn spans(&mut self, spans: &[(u32, u32)]) -> bool {
+        encode_output_ex(
+            self.buf,
+            &Effects {
+                state: None,
+                mutation: None,
+                spans: Some(spans),
+                body_replace: None,
+            },
+        )
+        .is_some()
+    }
 }
 
 fn align(n: usize, boundary: usize) -> Option<usize> {
@@ -620,46 +645,136 @@ fn put_section(dst: &mut [u8], i: usize, kind: u16, offset: usize, len: usize, c
     put32(dst, base + 12, count);
 }
 
-/// Writes a complete OUT envelope without touching the destination on failure.
+/// Effects of one invocation. Sections are serialized in ascending kind order:
+/// state (5), mutation (6), spans (9), body replacement (11). Mutation and
+/// body replacement are mutually exclusive, and spans cannot be combined with
+/// either.
+#[derive(Clone, Copy, Default)]
+pub struct Effects<'a> {
+    /// Next state slot value (section 5); `Some(&[])` clears it.
+    pub state: Option<&'a [u8]>,
+    /// Same-length replacement of the whole body chunk (section 6).
+    pub mutation: Option<&'a [u8]>,
+    /// Redaction ranges `(offset, len)` inside the event body (section 9).
+    pub spans: Option<&'a [(u32, u32)]>,
+    /// Whole-message body replacement (section 11).
+    pub body_replace: Option<&'a [u8]>,
+}
+
+/// Writes a complete OUT envelope for the supplied effects without touching
+/// the destination on failure.
+///
+/// Returns `None` when mutation and body replacement are both present, when
+/// spans are combined with either of them, when a span record is invalid, or
+/// when the destination is too small.
+pub fn encode_output_ex(dst: &mut [u8], effects: &Effects<'_>) -> Option<usize> {
+    if effects.mutation.is_some() && effects.body_replace.is_some() {
+        return None;
+    }
+    if effects.spans.is_some() && (effects.mutation.is_some() || effects.body_replace.is_some()) {
+        return None;
+    }
+    let spans = match effects.spans {
+        Some(spans) => {
+            validate_spans(spans)?;
+            Some(Payload::Spans(spans))
+        }
+        None => None,
+    };
+    encode_effects(
+        dst,
+        &[
+            (SEC_STATE, effects.state.map(Payload::Bytes)),
+            (SEC_MUTATION, effects.mutation.map(Payload::Bytes)),
+            (SEC_SPANS, spans),
+            (SEC_BODY_REPLACE, effects.body_replace.map(Payload::Bytes)),
+        ],
+    )
+}
+
+/// Writes a complete OUT envelope with an optional same-length mutation and
+/// optional state.
 pub fn encode_output(
     dst: &mut [u8],
     mutation: Option<&[u8]>,
     state: Option<&[u8]>,
 ) -> Option<usize> {
-    encode_effects(
+    encode_output_ex(
         dst,
-        &[
-            (SEC_STATE, state),
-            (SEC_MUTATION, mutation),
-            (SEC_BODY_REPLACE, None),
-        ],
+        &Effects {
+            state,
+            mutation,
+            spans: None,
+            body_replace: None,
+        },
     )
 }
 
 /// Writes an OUT envelope with one whole-body replacement. The section order
 /// stays ascending: body replacement is kind 11.
 pub fn encode_body_replace(dst: &mut [u8], body: &[u8]) -> Option<usize> {
-    encode_effects(
+    encode_output_ex(
         dst,
-        &[
-            (SEC_STATE, None),
-            (SEC_MUTATION, None),
-            (SEC_BODY_REPLACE, Some(body)),
-        ],
+        &Effects {
+            state: None,
+            mutation: None,
+            spans: None,
+            body_replace: Some(body),
+        },
     )
+}
+
+/// One section payload: raw bytes or `(offset, len)` span records.
+#[derive(Clone, Copy)]
+enum Payload<'a> {
+    Bytes(&'a [u8]),
+    Spans(&'a [(u32, u32)]),
+}
+
+impl Payload<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Spans(spans) => spans.len() * SPAN_RECORD,
+        }
+    }
+
+    fn write(self, dst: &mut [u8]) {
+        match self {
+            Self::Bytes(bytes) => dst[..bytes.len()].copy_from_slice(bytes),
+            Self::Spans(spans) => {
+                for (i, &(off, len)) in spans.iter().enumerate() {
+                    put32(dst, i * SPAN_RECORD, off as usize);
+                    put32(dst, i * SPAN_RECORD + 4, len as usize);
+                }
+            }
+        }
+    }
+}
+
+/// Checks the span count and record lengths the codec can bound without a
+/// body: at most [`MAX_SPANS`] records, each between 1 and [`MAX_SPAN_LEN`]
+/// bytes and not overflowing a `u32` end offset.
+fn validate_spans(spans: &[(u32, u32)]) -> Option<()> {
+    if spans.len() > MAX_SPANS {
+        return None;
+    }
+    for &(off, len) in spans {
+        if len == 0 || len as usize > MAX_SPAN_LEN || off.checked_add(len).is_none() {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// Writes the effects in the supplied ascending kind order. A present effect
 /// with an empty slice is serialized as a zero-length section.
-fn encode_effects(dst: &mut [u8], effects: &[(u16, Option<&[u8]>)]) -> Option<usize> {
+fn encode_effects(dst: &mut [u8], effects: &[(u16, Option<Payload<'_>>)]) -> Option<usize> {
     let count = effects.iter().filter(|(_, data)| data.is_some()).count();
     let arena = align(HDR_LEN + count * SEC_STRIDE, 8)?;
     let mut end = arena;
-    for (_, bytes) in effects
-        .iter()
-        .filter_map(|(kind, data)| Some((*kind, (*data)?)))
-    {
-        end = align(end, 4)?.checked_add(bytes.len())?;
+    for payload in effects.iter().filter_map(|(_, data)| *data) {
+        end = align(end, 4)?.checked_add(payload.len())?;
     }
     if end - arena > MAX_PAYLOAD {
         return None;
@@ -669,15 +784,15 @@ fn encode_effects(dst: &mut [u8], effects: &[(u16, Option<&[u8]>)]) -> Option<us
     dst.fill(0);
     put_header(dst, MAGIC_OUT, total, count, arena, end - arena);
     let mut off = arena;
-    for (i, (kind, bytes)) in effects
-        .into_iter()
+    for (i, (kind, payload)) in effects
+        .iter()
         .filter_map(|(kind, data)| Some((*kind, (*data)?)))
         .enumerate()
     {
         off = align(off, 4)?;
-        put_section(dst, i, kind, off, bytes.len(), 0);
-        dst[off..off + bytes.len()].copy_from_slice(bytes);
-        off += bytes.len();
+        put_section(dst, i, kind, off, payload.len(), 0);
+        payload.write(&mut dst[off..off + payload.len()]);
+        off += payload.len();
     }
     Some(total)
 }
@@ -1047,6 +1162,163 @@ mod tests {
         assert_eq!(env.section_bytes(env.sections[0]), b"masked-body");
         assert_eq!(CAP_BODY_REPLACE, 1 << 14);
         assert_eq!(SEC_BODY_REPLACE, 11);
+    }
+
+    #[test]
+    fn output_serializes_spans_after_state() {
+        let spans = [(3u32, 4u32), (10u32, 2u32)];
+        let mut raw = [0; 96];
+        let n = encode_output_ex(
+            &mut raw,
+            &Effects {
+                state: Some(b"st"),
+                spans: Some(&spans),
+                ..Effects::default()
+            },
+        )
+        .unwrap();
+        let env = Envelope::parse(&raw[..n], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 2);
+        assert_eq!(env.sections[0].kind, SEC_STATE);
+        assert_eq!(env.section_bytes(env.sections[0]), b"st");
+        let section = env.sections[1];
+        assert_eq!(section.kind, SEC_SPANS);
+        assert_eq!(section.len, 16);
+        let data = env.section_bytes(section);
+        assert_eq!(u32_at(data, 0), Some(3));
+        assert_eq!(u32_at(data, 4), Some(4));
+        assert_eq!(u32_at(data, 8), Some(10));
+        assert_eq!(u32_at(data, 12), Some(2));
+        assert_eq!(SEC_SPANS, 9);
+        assert_eq!(CAP_SPANS, 1 << 9);
+    }
+
+    #[test]
+    fn output_spans_writes_only_section_nine() {
+        let spans = [(2u32, 3u32)];
+        let mut raw = [0; 64];
+        assert!(Output { buf: &mut raw }.spans(&spans));
+        // Header (24) + one entry (16) + one 8-byte record, aligned to 8.
+        let env = Envelope::parse(&raw[..48], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 1);
+        assert_eq!(env.sections[0].kind, SEC_SPANS);
+        let data = env.section_bytes(env.sections[0]);
+        assert_eq!(u32_at(data, 0), Some(2));
+        assert_eq!(u32_at(data, 4), Some(3));
+    }
+
+    #[test]
+    fn empty_spans_is_a_present_section() {
+        let mut raw = [0; 64];
+        let n = encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&[]),
+                ..Effects::default()
+            },
+        )
+        .unwrap();
+        let env = Envelope::parse(&raw[..n], MAGIC_OUT).unwrap();
+        assert_eq!(env.count, 1);
+        assert_eq!(env.sections[0].kind, SEC_SPANS);
+        assert_eq!(env.sections[0].len, 0);
+    }
+
+    #[test]
+    fn rejects_exclusive_output_effects() {
+        let spans = [(0u32, 1u32)];
+        let mut raw = [0; 96];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                mutation: Some(b"x"),
+                spans: Some(&spans),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                body_replace: Some(b"x"),
+                spans: Some(&spans),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                mutation: Some(b"x"),
+                body_replace: Some(b"y"),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_span_records() {
+        let mut raw = [0; 2048];
+        let empty = [(0u32, 0u32)];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&empty),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        let long = [(0u32, 1025u32)];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&long),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        let too_many = [(0u32, 1u32); 129];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&too_many),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+        let overflow = [(u32::MAX, 2u32)];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&overflow),
+                ..Effects::default()
+            },
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn accepts_span_record_limits() {
+        let mut raw = [0; 2048];
+        let max_len = [(0u32, 1024u32)];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&max_len),
+                ..Effects::default()
+            },
+        )
+        .is_some());
+        let max_count = [(0u32, 1u32); MAX_SPANS];
+        assert!(encode_output_ex(
+            &mut raw,
+            &Effects {
+                spans: Some(&max_count),
+                ..Effects::default()
+            },
+        )
+        .is_some());
     }
 
     #[test]

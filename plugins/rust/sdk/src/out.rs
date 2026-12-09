@@ -6,6 +6,7 @@
 //! |---|---|---|---|
 //! | [`Out::state`] | 5 state | `CapStateOut` | state enabled |
 //! | [`Out::replace_same_len`] | 6 mutation | `CapMutation` | `mutation_policy: replace` |
+//! | [`Out::spans`] | 9 spans | `CapSpans` | `mutation_policy: redact` |
 //! | [`Out::replace`], [`Out::replace_body`], [`Out::rewrite_body`] | 11 body replace | `CapBodyReplace` | `body_mode: buffered` |
 //!
 //! A call rewrites the whole OUT window, so the last successful effect wins.
@@ -33,6 +34,20 @@ pub enum OutError {
         end: usize,
         /// Body length.
         len: usize,
+    },
+    /// The span list has more records than the ABI allows.
+    TooManySpans {
+        /// Requested record count.
+        count: usize,
+        /// ABI record limit.
+        max: usize,
+    },
+    /// One span is longer than the ABI allows.
+    SpanTooLong {
+        /// Requested span length in bytes.
+        len: usize,
+        /// ABI length limit in bytes.
+        max: usize,
     },
     /// A same-length replacement changed the length.
     LengthMismatch {
@@ -233,6 +248,64 @@ impl<'a> Out<'a> {
         Ok(())
     }
 
+    /// Marks body ranges to mask in place through OUT section 9.
+    ///
+    /// Requires `CapSpans` and a listener with `mutation_policy: redact`. Each
+    /// `(start, end)` range must satisfy `start < end` and `end <= body.len()`,
+    /// and every range must be at most [`v4::MAX_SPAN_LEN`] bytes; at most
+    /// [`v4::MAX_SPANS`] ranges are allowed. An empty slice is a present, empty
+    /// spans section. The records are built in a fixed stack array, so this
+    /// method allocates nothing.
+    pub fn spans(&mut self, spans: &[(usize, usize)]) -> Result<(), OutError> {
+        self.require(caps::SPANS)?;
+        if spans.len() > v4::MAX_SPANS {
+            return Err(OutError::TooManySpans {
+                count: spans.len(),
+                max: v4::MAX_SPANS,
+            });
+        }
+        let mut records = [(0u32, 0u32); v4::MAX_SPANS];
+        for (i, &(start, end)) in spans.iter().enumerate() {
+            if start >= end || end > self.body.len() {
+                return Err(OutError::SpanOutOfRange {
+                    start,
+                    end,
+                    len: self.body.len(),
+                });
+            }
+            let len = end - start;
+            if len > v4::MAX_SPAN_LEN {
+                return Err(OutError::SpanTooLong {
+                    len,
+                    max: v4::MAX_SPAN_LEN,
+                });
+            }
+            if end > u32::MAX as usize {
+                return Err(OutError::SpanOutOfRange {
+                    start,
+                    end,
+                    len: self.body.len(),
+                });
+            }
+            records[i] = (start as u32, len as u32);
+        }
+        let total = v4::encode_output_ex(
+            &mut *self.window,
+            &v4::Effects {
+                state: None,
+                mutation: None,
+                spans: Some(&records[..spans.len()]),
+                body_replace: None,
+            },
+        )
+        .ok_or(OutError::WindowTooSmall {
+            needed: encoded_len(spans.len() * 8),
+            capacity: self.window.len(),
+        })?;
+        *self.written = total;
+        Ok(())
+    }
+
     /// Builds a complete replacement body with a callback.
     ///
     /// Requires `CapBodyReplace` and a buffered listener. The callback gets the
@@ -404,6 +477,193 @@ mod tests {
         drop(out);
         assert_eq!(&window[40..46], b"aXYdef");
         assert_eq!(written, encoded_len(6));
+    }
+
+    fn u16_at(raw: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes(raw[off..off + 2].try_into().unwrap())
+    }
+
+    fn u32_at(raw: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(raw[off..off + 4].try_into().unwrap())
+    }
+
+    /// Returns the kind and payload of section `i` in the OUT window.
+    fn section(window: &[u8], i: usize) -> (u16, &[u8]) {
+        let base = 24 + i * 16;
+        let off = u32_at(window, base + 4) as usize;
+        let len = u32_at(window, base + 8) as usize;
+        (u16_at(window, base), &window[off..off + len])
+    }
+
+    #[test]
+    fn spans_write_only_section_nine() {
+        let mut window = [0u8; 128];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"0123456789",
+            &mut window,
+            &mut scratch,
+            caps::SPANS,
+            &mut written,
+        );
+        out.spans(&[(2, 5), (8, 10)]).unwrap();
+        let reported = out.written();
+        drop(out);
+        assert_eq!(written, encoded_len(16));
+        assert_eq!(reported, written);
+        assert_eq!(u16_at(&window, 12), 1);
+        let (kind, payload) = section(&window, 0);
+        assert_eq!(kind, 9);
+        assert_eq!(payload.len(), 16);
+        assert_eq!(u32_at(payload, 0), 2);
+        assert_eq!(u32_at(payload, 4), 3);
+        assert_eq!(u32_at(payload, 8), 8);
+        assert_eq!(u32_at(payload, 12), 2);
+    }
+
+    #[test]
+    fn spans_require_the_capability() {
+        let mut window = [0u8; 64];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(b"abc", &mut window, &mut scratch, caps::NONE, &mut written);
+        assert_eq!(out.spans(&[(0, 1)]), Err(OutError::MissingCap(caps::SPANS)));
+        drop(out);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn spans_check_range_and_length() {
+        let body = [0u8; 2048];
+        let mut window = [0u8; 128];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(&body, &mut window, &mut scratch, caps::SPANS, &mut written);
+        assert_eq!(
+            out.spans(&[(0, 2049)]),
+            Err(OutError::SpanOutOfRange {
+                start: 0,
+                end: 2049,
+                len: 2048
+            })
+        );
+        assert_eq!(
+            out.spans(&[(3, 3)]),
+            Err(OutError::SpanOutOfRange {
+                start: 3,
+                end: 3,
+                len: 2048
+            })
+        );
+        assert_eq!(
+            out.spans(&[(0, 1025)]),
+            Err(OutError::SpanTooLong {
+                len: 1025,
+                max: 1024
+            })
+        );
+        drop(out);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn spans_bound_the_record_count() {
+        let body = [0u8; 2048];
+        let mut window = [0u8; 2048];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(&body, &mut window, &mut scratch, caps::SPANS, &mut written);
+        let records = [(0usize, 1usize); 129];
+        assert_eq!(
+            out.spans(&records),
+            Err(OutError::TooManySpans {
+                count: 129,
+                max: 128
+            })
+        );
+        drop(out);
+        assert_eq!(written, 0);
+    }
+
+    #[test]
+    fn spans_encode_full_u32_offsets() {
+        let body = [0u8; 70_001];
+        let mut window = [0u8; 64];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(&body, &mut window, &mut scratch, caps::SPANS, &mut written);
+        out.spans(&[(70_000, 70_001)]).unwrap();
+        drop(out);
+        let (kind, payload) = section(&window, 0);
+        assert_eq!(kind, 9);
+        assert_eq!(payload.len(), 8);
+        assert_eq!(u32_at(payload, 0), 70_000);
+        assert_eq!(u32_at(payload, 4), 1);
+    }
+
+    #[test]
+    fn empty_spans_is_a_present_empty_section() {
+        let mut window = [0u8; 64];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(b"abc", &mut window, &mut scratch, caps::SPANS, &mut written);
+        out.spans(&[]).unwrap();
+        drop(out);
+        assert_eq!(u16_at(&window, 12), 1);
+        let (kind, payload) = section(&window, 0);
+        assert_eq!(kind, 9);
+        assert!(payload.is_empty());
+        assert_eq!(written, encoded_len(0));
+    }
+
+    #[test]
+    fn repeated_spans_overwrite_the_window() {
+        let mut window = [0u8; 128];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"0123456789",
+            &mut window,
+            &mut scratch,
+            caps::SPANS,
+            &mut written,
+        );
+        out.spans(&[(0, 2)]).unwrap();
+        out.spans(&[(4, 7), (8, 9)]).unwrap();
+        drop(out);
+        assert_eq!(u16_at(&window, 12), 1);
+        let (kind, payload) = section(&window, 0);
+        assert_eq!(kind, 9);
+        assert_eq!(payload.len(), 16);
+        assert_eq!(u32_at(payload, 0), 4);
+        assert_eq!(u32_at(payload, 4), 3);
+        assert_eq!(u32_at(payload, 8), 8);
+        assert_eq!(u32_at(payload, 12), 1);
+        assert_eq!(written, encoded_len(16));
+    }
+
+    #[test]
+    fn spans_report_a_small_window() {
+        let mut window = [0u8; 47];
+        let mut scratch = [0u8; 64];
+        let mut written = 0;
+        let mut out = writer(
+            b"0123456789",
+            &mut window,
+            &mut scratch,
+            caps::SPANS,
+            &mut written,
+        );
+        assert_eq!(
+            out.spans(&[(0, 2)]),
+            Err(OutError::WindowTooSmall {
+                needed: 48,
+                capacity: 47
+            })
+        );
+        drop(out);
+        assert_eq!(written, 0);
     }
 
     #[test]
