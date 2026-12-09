@@ -27,3 +27,6 @@ state
 local/
 plugins/rust/examples/target/
 deployments/certs/
+
+# Generated certificates for the integration scenario
+deployments/scenarios/*/certs/
