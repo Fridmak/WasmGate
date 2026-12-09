@@ -50,21 +50,24 @@ func (c *Ctx) Flags() Flags { return c.flags }
 func (c *Ctx) Block() []byte { return c.event.Block }
 
 // Body returns the fresh payload of the event: the bytes the proxy forwards
-// after an allow verdict, without the already-forwarded overlap prefix and
+// after an allow verdict, without the already-inspected overlap prefix and
 // without appended SNI or ALPN metadata.
 func (c *Ctx) Body() []byte { return c.event.Fresh() }
 
 // Fresh is an alias of Body, kept for parity with the Rust SDK.
 func (c *Ctx) Fresh() []byte { return c.event.Fresh() }
 
-// Overlap returns the already-forwarded prefix of a body event.
+// Overlap returns the already-inspected prefix of a body event.
 //
-// The prefix is presented again so a policy can match across a unit boundary;
-// it is never forwarded a second time, so a match that touches it can only be
-// denied, not rewritten.
+// The prefix is the tail of the inspected stream: exactly the bytes the guest
+// saw at the end of the previous unit. A replacement or a span applied to an
+// earlier unit changes what the peer receives, never these bytes, so detection
+// must not depend on the guest's own effects. The current event's effects apply
+// to the fresh tail only, so a match that touches the prefix can only be
+// denied.
 func (c *Ctx) Overlap() []byte { return c.event.Overlap() }
 
-// OverlapLen returns the number of already-forwarded bytes.
+// OverlapLen returns the number of already-inspected bytes.
 func (c *Ctx) OverlapLen() int { return c.event.OverlapLen }
 
 // WholeBody returns the complete buffered body of a buffered body event, or

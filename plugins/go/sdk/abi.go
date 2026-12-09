@@ -41,7 +41,7 @@ const (
 	CapLifecycle
 	_ // bit 9 is reserved for spans
 	_ // bit 10 is reserved for header operations
-	// CapOverlap accepts the already-forwarded body prefix in IN.
+	// CapOverlap accepts the already-inspected body prefix in IN.
 	CapOverlap Caps = 1 << 11
 	// CapRateCounters asks for the kernel rate-limiter snapshot.
 	CapRateCounters Caps = 1 << 12

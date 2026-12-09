@@ -277,9 +277,9 @@ type Counters struct {
 
 // Event is one parsed IN envelope.
 //
-// Block is the raw blob. The first OverlapLen bytes of Block were already
-// forwarded; PayloadLen marks where optional SNI/ALPN metadata appended by the
-// host starts. A zero Event is valid and empty.
+// Block is the raw blob. The first OverlapLen bytes of Block are the
+// already-inspected prefix; PayloadLen marks where optional SNI/ALPN metadata
+// appended by the host starts. A zero Event is valid and empty.
 type Event struct {
 	Block        []byte
 	OverlapLen   int
@@ -308,7 +308,7 @@ func (e Event) PayloadLen() int {
 // WholeBody returns the blob without appended connection metadata.
 func (e Event) WholeBody() []byte { return e.Block[:e.PayloadLen()] }
 
-// Overlap returns the already-forwarded prefix of the blob.
+// Overlap returns the already-inspected prefix of the blob.
 func (e Event) Overlap() []byte {
 	if e.OverlapLen <= 0 || e.OverlapLen > len(e.Block) {
 		return nil
@@ -316,8 +316,8 @@ func (e Event) Overlap() []byte {
 	return e.Block[:e.OverlapLen]
 }
 
-// Fresh returns the bytes the proxy will forward after an allow verdict,
-// without appended connection metadata.
+// Fresh returns the bytes of the current unit that follow the inspected
+// prefix, without appended connection metadata.
 func (e Event) Fresh() []byte {
 	if e.OverlapLen < 0 || e.OverlapLen > e.PayloadLen() {
 		return nil
