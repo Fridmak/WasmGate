@@ -27,11 +27,16 @@ const (
 	// but the cap stays at 17 so modules built with Rust's default 1 MiB stack
 	// also load without a per-listener override.
 	DefaultMaxMemoryPages = 17
-	DefaultHookTimeout    = time.Second
-	DefaultLoadTimeout    = 5 * time.Second
-	DefaultInCap          = plan.DefaultInWindow
-	DefaultOutCap         = plan.DefaultOutWindow
-	maxIdleInstances      = 16
+	// DefaultHookTimeout bounds one guest call when the listener sets no
+	// plugin.timeout.
+	DefaultHookTimeout = time.Second
+	// DefaultLoadTimeout bounds module compilation and instantiation.
+	DefaultLoadTimeout = 5 * time.Second
+	// DefaultInCap is the default IN window size handed to a guest.
+	DefaultInCap = plan.DefaultInWindow
+	// DefaultOutCap is the default OUT window size a guest may write.
+	DefaultOutCap    = plan.DefaultOutWindow
+	maxIdleInstances = 16
 	// DefaultMaxInstances bounds concurrent live instances per engine. Idle
 	// instances are capped separately. Each instance can reserve up to
 	// MaxMemoryPages of linear memory, so this is a hard memory ceiling under
