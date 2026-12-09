@@ -54,14 +54,20 @@ never per event.
 | 6 | `CapOpaque` | Opaque stream phase |
 | 7 | `CapMutation` | Produce a replacement in OUT; the listener must also opt in |
 | 8 | `CapLifecycle` | Lifecycle plan with at least one lifecycle hook |
+| 9 | `CapSpans` | OUT section 9: fresh body ranges the kernel masks in place; the listener must set `mutation_policy: redact` |
 | 11 | `CapOverlap` | IN section 7: the already-inspected prefix of a body event |
 | 12 | `CapRateCounters` | Kernel rate-limit snapshot on pre-dial events |
 | 13 | `CapSSEEvents` | Phase 6 events on `text/event-stream` responses |
 | 14 | `CapBodyReplace` | Produce OUT section 11, the complete replacement body of a buffered message |
 
-Body phases do not require state or mutation. With the default engine, reserve
-at least 44 KiB at `wg_buf_ptr` (first 40 KiB used for IN); an OUT-capable guest
-also needs 4 KiB at `wg_out_ptr` that does not overlap the active IN region.
+Body phases do not require state or mutation. Spans are not a plan bit: a
+listener opts into them with `mutation_policy: redact`, and the guest declares
+bit 9. A kernel that does not define bit 9 rejects it at load as an unknown
+capability in this release; a kernel that predates that check rejects OUT
+section 9 as an unknown section. Either way a new guest fails closed on an old
+kernel. With the default engine, reserve at least 44 KiB at `wg_buf_ptr` (first
+40 KiB used for IN); an OUT-capable guest also needs 4 KiB at `wg_out_ptr` that
+does not overlap the active IN region.
 The engine clears OUT before a call. All zero bytes or a valid zero-section
 OUT means no effects. A valid section can be explicitly present with length
 zero. The proxy stores state only for guests that opt into both state bits.
@@ -76,9 +82,14 @@ OUT is `max_buffered_body + 4224`. The guest must export
 must fit `max_memory_pages`. The Rust
 SDK's `wg_v4_plugin_window!(caps, handler, in_len, out_len)` macro declares
 explicit windows; `wg_v4_plugin!` keeps the 44 KiB / 4 KiB pair for framed
-guests, which is too small for a buffered replacement. `Event::whole_body()`
-returns the complete body of a buffered event and `Output::body_replace(body)`
-writes section 11. Overlap is not available in buffered mode: a buffered body
+guests, which is too small for the windows a buffered listener derives.
+`Event::whole_body()` returns the complete body of a buffered event.
+`Output::body_replace(body)` writes section 11, the replacement mechanism of a
+buffered listener whose mutation policy is not `redact`; `Output::spans(spans)`
+writes section 9. With `mutation_policy: redact` the kernel masks the named
+fresh ranges in place, keeps the body length, and neither sets
+`InspectBodyReplace` nor requires `CapBodyReplace`; the guest declares
+`CapSpans` instead. Overlap is not available in buffered mode: a buffered body
 has no unit boundary, so `overlap_bytes` is refused with `body_mode: buffered`.
 
 With `chunked: decode`, a chunked body is decoded for inspection but forwarded
@@ -135,8 +146,12 @@ only when a plan bit needs it; a guest never declares the plan itself.
 | 128 | `InspectBodyReplace` | Accept OUT section 11 for a complete buffered body |
 
 `InspectBodyReplace` requires `InspectRequestBody` or `InspectResponseBody`.
-It is set only for a listener with `body_mode: buffered` and requires
-`CapBodyReplace` from the guest. It excludes an SSE-events plan.
+It is set only for a listener with `body_mode: buffered` that does not select
+`mutation_policy: redact`, and it requires `CapBodyReplace` from the guest. A
+buffered listener with `redact` uses section 9 spans instead: the listener
+policy requires `CapSpans`, no plan bit is added, and `Content-Length` is never
+rewritten. There is no spans plan bit. `InspectBodyReplace` excludes an
+SSE-events plan.
 
 `InspectSSEEvents` requires `InspectResponseHeaders`, excludes
 `InspectResponseBody` and `InspectBodyReplace`, and requires `CapSSEEvents`
@@ -165,19 +180,30 @@ header index is capped at 512 entries by the engine.
 | 6 | Replacement | OUT arena only |
 | 7 | Overlap | IN arena, after state: `u32` length plus the repeated prefix |
 | 8 | Counters | Outside the arena, after it |
+| 9 | Spans | OUT arena only |
 | 11 | Body replacement | OUT arena only |
 
 `count` is zero on known sections other than the header index. The IN blob may
 start with an overlap prefix; see the section 7 contract below. Mutation
-(section 6) and body replacement (section 11) are mutually exclusive in one
-event. Body replacement carries the complete message body of a `buffered`
-listener; the kernel validates it against `max_buffered_body`, recomputes
-`Content-Length`, and forwards every other head byte unchanged. Each index
-entry is `name_off:u32, value_off:u32, name_len:u16, value_len:u16, aux:u32`;
-the host emits `aux=0`. Name and value lie inside the blob and duplicate
-names remain separate. Start line is 24 bytes: three `u32` offsets followed
-by three `u16` lengths, then target form (`u8`), flags (`u8`), and four reserved
-bytes. Request fields are method, target, version; response fields at the
+(section 6), spans (section 9) and body replacement (section 11) are mutually
+exclusive in one event; when present, the OUT table lists state (5), mutation
+(6), spans (9) and body replacement (11) in increasing type order. Section 9
+carries consecutive little-endian `{off u32, len u32}` records of eight bytes.
+An event carries at most 128 records; each record has `1 <= len <= 1024`, and
+`off + len` must lie inside the fresh payload, never inside the overlap prefix.
+The kernel writes `*` over every named byte, so the body length and
+`Content-Length` are preserved and the head is not rewritten. Spans are accepted
+only on phase 2 and phase 4 body events: an SSE unit (phase 6), an opaque chunk
+(phase 5) and the overlap prefix are never addressable. Body replacement
+carries the complete message body of a `buffered` listener; the kernel validates
+it against `max_buffered_body`, recomputes `Content-Length`, and forwards every
+other head byte unchanged. It requires the `InspectBodyReplace` plan bit and a
+guest declaring bit 14; a buffered listener with `mutation_policy: redact` uses
+section 9 instead. Each index entry is `name_off:u32, value_off:u32,
+name_len:u16, value_len:u16, aux:u32`; the host emits `aux=0`. Name and value
+lie inside the blob and duplicate names remain separate. Start line is 24 bytes:
+three `u32` offsets followed by three `u16` lengths, then target form (`u8`),
+flags (`u8`), and four reserved bytes. Request fields are method, target, version; response fields at the
 same positions are reason phrase, three-digit status, version.
 
 Connection info is an optional [80-byte struct](../../internal/plugin/abi4/envelope/envelope.go)

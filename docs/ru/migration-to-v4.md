@@ -48,7 +48,7 @@ fail closed. Маршрутизация доступна для `once`, `headers
 | `route_pools` | Поддерживается для `once` и `headers`; для `stream` запрещён. |
 | `body_policy` | `request`, `response` или `both`. Требует `data_mode: headers`. |
 | `max_body_bytes` | По умолчанию `1 МиБ`; ограничивает заявленный `Content-Length` до чтения тела. |
-| `mutation_policy` | По умолчанию `none`. `replace` требует `body_policy` и гостя с `CapMutation`. |
+| `mutation_policy` | По умолчанию `none`. `replace` требует `body_policy` и гостя с `CapMutation`; `redact` требует `body_policy` и гостя с `CapSpans`. |
 | `inspect_timeout` | По умолчанию `3s` на один header block. |
 | `max_header_bytes` | По умолчанию `16 КиБ`, жёсткий предел `16389`; индекс принимает не более 512 полей. |
 | `hook_budget_per_conn` | Обязателен и больше нуля для любого листенера с плагином; ограничивает измеренное время гостя на одно соединение. Значения по умолчанию нет. |
@@ -59,7 +59,8 @@ fail closed. Маршрутизация доступна для `once`, `headers
 ## State и замены
 
 Эффекты v4 передаются в OUT envelope. Гость обязан экспортировать
-`wg_out_ptr` и `wg_out_len`, если объявляет `CapStateOut` или `CapMutation`.
+`wg_out_ptr` и `wg_out_len`, если объявляет `CapStateOut`, `CapMutation`,
+`CapSpans` или `CapBodyReplace`.
 
 - State необязателен. Прокси хранит его только для гостей, объявивших обе
   state-возможности, и только для фаз заголовков/тела, выбранных `body_policy`.

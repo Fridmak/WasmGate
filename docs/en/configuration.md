@@ -86,12 +86,12 @@ on reload, so a reload does not reset its balance.
 | `route_pools` | empty | Pools selectable by a v4 `on_event` return value `2..N`; supported for `once`, `headers`, and `http` with `head_policy: first`; rejected for `stream` and for `head_policy: each` |
 | `body_policy` | empty | `request`, `response` or `both`; frames `headers` mode as one HTTP/1 exchange and `http` mode per message ([rules](plugins.md#http-body-policy)) |
 | `max_body_bytes` | `1048576` | Largest declared `Content-Length` accepted in either direction when `body_policy` is set; in `http` mode it bounds every framed message, whether or not a body policy inspects it, and for chunked bodies it bounds the decoded total; it is checked before the body is read. SSE events use the per-event unit bound instead of a cumulative limit |
-| `mutation_policy` | `none` | `replace` allows same-length body replacement; requires `body_policy` and a guest with `CapMutation` |
-| `body_mode` | `framed` | `framed` streams bounded body units and forwards each after its own verdict. `buffered` holds one complete message body, dispatches one body event and accepts a whole-body replacement with a kernel-recomputed `Content-Length`; requires `body_policy` and a guest with `CapBodyReplace` |
+| `mutation_policy` | `none` | `none`, `replace` or `redact`; `replace` and `redact` require `body_policy`. `replace` allows same-length body replacement and requires a guest with `CapMutation`. `redact` lets a guest with `CapSpans` name fresh body ranges that the kernel masks in place with `*`, preserving the body length |
+| `body_mode` | `framed` | `framed` streams bounded body units and forwards each after its own verdict. `buffered` holds one complete message body, dispatches one body event and applies one effect: with `mutation_policy: redact` the guest returns section 9 spans and the kernel masks in place; otherwise an optional whole-body replacement is accepted with a kernel-recomputed `Content-Length` and requires a guest with `CapBodyReplace`. Requires `body_policy` |
 | `max_buffered_body` | `32768` | Buffered only: largest complete message body in either direction. The kernel also sizes the IN and OUT windows from it; a value that does not fit `max_memory_pages` is refused and the error names both numbers |
 | `overlap_bytes` | `0` | `0..64`: keep the last N fresh body bytes of each direction and prepend them to the next body event. Requires `body_policy` and a guest with `CapOverlap`; refused with `body_mode: buffered`. Detection only; see [cross-unit detection](plugins.md#cross-unit-detection-overlap) |
 | `chunked` | `reject` | `http` only: `reject` refuses `Transfer-Encoding: chunked`; `decode` accepts it, inspects the decoded payload and forwards the original wire bytes |
-| `sse` | `body` | `http` only: `body` treats a `text/event-stream` response as ordinary body bytes; `events` dispatches one phase 6 event per event and requires a guest with `CapSSEEvents`. Refused with `body_mode: buffered` and `mutation_policy: replace` |
+| `sse` | `body` | `http` only: `body` treats a `text/event-stream` response as ordinary body bytes; `events` dispatches one phase 6 event per event and requires a guest with `CapSSEEvents`. Refused with `body_mode: buffered` and `mutation_policy: replace` or `redact` |
 | `head_policy` | `first` | `http` only: `first` inspects one head and, without `body_policy`, hands the connection to the relay; `each` inspects every request head of the connection |
 | `state_scope` | `message` | `http` only: `message` resets a direction's state at each head; `connection` keeps it until the connection closes |
 | `state_model` | `envelope` | `http` only: `envelope` carries state in the ABI sections and returns the guest instance to the pool after every call; `pinned` keeps one guest instance per connection and requires `state_scope: connection` |
@@ -121,23 +121,39 @@ remains available. `route_pools` is refused with `head_policy: each`;
 `body_mode: buffered` requires `body_policy` and is refused with
 `mutation_policy: replace`. It is also exclusive with `chunked: decode`,
 `sse: events` and `overlap_bytes > 0`; `holdback_bytes` is not part of this
-release and cannot be configured.
-`max_buffered_body` is accepted only with `buffered` and defaults to 32 KiB. The guest must export windows large enough
-for the derived IN and OUT envelopes (`wg_buf_len >= inCap + outCap`,
+release and cannot be configured. `mutation_policy: redact` is allowed with
+`buffered`: the guest returns section 9 spans instead of a replacement body,
+the kernel masks fresh bytes in place, and the listener neither requires
+`CapBodyReplace` nor sets `InspectBodyReplace`. On the replacement path (any
+other mutation policy) the listener requires a guest with `CapBodyReplace`.
+`max_buffered_body` is accepted only with `buffered` and defaults to 32 KiB.
+The guest must export windows large enough for the derived IN and OUT envelopes
+(`wg_buf_len >= inCap + outCap`,
 `wg_out_len >= outCap`); use the Rust SDK's `wg_v4_plugin_window!` for a
 buffered guest. A buffered response waits for the whole body, so SSE and long
 streams stay on `framed`. See [buffered whole-message
 bodies](plugins.md#buffered-whole-message-bodies).
+
+`mutation_policy: redact` requires `body_policy` and a guest declaring
+`CapSpans`; a module without the bit is refused at load. The guest returns OUT
+section 9 records, at most 128 per event, each 1..1024 bytes, with `off + len`
+inside the fresh payload. The kernel masks the named bytes with `*` in place, so
+the body length and `Content-Length` never change. Spans cover fresh body bytes,
+not event units, so `sse: events` is refused with `redact`. In framed mode the
+mask is applied per unit: there is no holdback in this release, and a match that
+touches the overlap prefix must be denied by the guest because the kernel cannot
+rewrite bytes already forwarded.
 
 `overlap_bytes` is accepted from 0 to 64 and defaults to 0. A positive value
 requires `body_policy` and a guest declaring `CapOverlap`; the module is
 refused at load instead of receiving no prefix at run time. It is refused with
 `body_mode: buffered`, which has no unit boundary. The kernel stores at most
 `2 * overlap_bytes` per connection (one window per direction), resets it at
-message boundaries, and forwards only fresh bytes. Overlap is detection-only:
-a match that touches the prefix must be denied by the guest, because the
-kernel cannot rewrite bytes that were already forwarded. See [cross-unit
-detection](plugins.md#cross-unit-detection-overlap).
+message boundaries, and forwards only fresh bytes. `mutation_policy: redact` can
+be combined with a positive value: span records still address only the fresh
+tail. Overlap is detection-only: a match that touches the prefix must be denied
+by the guest, because the kernel cannot rewrite bytes that were already
+forwarded. See [cross-unit detection](plugins.md#cross-unit-detection-overlap).
 
 For every `data_mode` the module must export the ABI v4 surface
 (`on_event`, `wg_abi`, `wg_caps`, `wg_buf_ptr`, `wg_buf_len`). L4-only modules

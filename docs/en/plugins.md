@@ -84,7 +84,7 @@ plugin:
   timeout: 1s
   inspect_timeout: 3s
   body_policy: both          # request, response, or both
-  mutation_policy: replace  # default none; replace requires CapMutation
+  mutation_policy: replace  # none (default) | replace | redact; replace needs CapMutation
   hook_budget_per_conn: 250ms
 ```
 
@@ -133,6 +133,15 @@ plugin:
   are streaming, not atomic over the whole message: bytes already forwarded
   cannot be recalled on a later rejection. The proxy does not decode content
   encodings or update application-level checksums/signatures.
+- With `mutation_policy: redact`, a guest declaring `CapSpans` names fresh body
+  ranges in OUT section 9 and the kernel masks them with `*` in place. The body
+  length and `Content-Length` stay unchanged, so no head byte is rewritten.
+  Each event names at most 128 ranges of 1..1024 bytes that fit the fresh
+  payload. Spans never address the overlap prefix, an SSE unit or an opaque
+  chunk: an invalid or unauthorized record, a replacement sent together with
+  spans, or a span on a non-body event closes the connection. In `framed` mode,
+  redaction is streaming per unit, like replacement: bytes already forwarded
+  cannot be recalled.
 - State is optional. Guests declaring both state capabilities can keep small,
   separate state values per direction. `state_scope` selects the lifetime:
   `message` (default) resets a direction's state at each head of that
@@ -186,9 +195,10 @@ plugin:
 ```
 
 `sse: events` requires `data_mode: http`, excludes `body_mode: buffered` and
-`mutation_policy: replace`, and can be combined with `chunked: decode`; the
-event adapter decodes a chunked SSE body even when `chunked` is `reject`. A
-chunked SSE stream ends with a zero-length `Last` event carrying the terminating
+`mutation_policy: replace` or `redact`, and can be combined with
+`chunked: decode`; the event adapter decodes a chunked SSE body even when
+`chunked` is `reject`. A chunked SSE stream ends with a zero-length `Last`
+event carrying the terminating
 chunk; a `Content-Length` stream marks its final event `Last`. An incomplete
 trailing event is forwarded but not dispatched. A listener with
 `chunked: decode` or `sse: events` always runs the per-message session loop,
@@ -215,7 +225,7 @@ plugin:
 - The guest sees one contiguous blob: the first `overlap_len` bytes were
   already forwarded, the rest is fresh. The kernel forwards only the fresh
   bytes; overlap is never sent to the peer a second time (I13.1). A same-length
-  replacement applies to the fresh tail only.
+  replacement and a span range are resolved in the fresh tail only.
 - The window slides over the whole direction and resets at message boundaries.
   A three-way split is reassembled when the window covers every earlier byte;
   `CapOverlap` is what lets the section travel to the guest.
@@ -240,12 +250,15 @@ plugin:
 
 `body_mode: buffered` makes one complete message body the unit of inspection.
 The kernel accumulates the whole body and, for a body with at least one byte,
-dispatches exactly one `First | Last` body event. It then applies an optional
-`BodyReplace`, recomputes `Content-Length` and only then forwards the head and
-body. A guest sees the whole message, so it does not need cross-unit state, and
-the replacement may be shorter, equal or longer than the original. A
-zero-length body has nothing to inspect or replace, so it produces no body
-event and the head is forwarded directly.
+dispatches exactly one `First | Last` body event. It applies the configured
+effect path and only then forwards the head and body. With `redact`, the guest
+returns OUT section 9 spans, the kernel masks the named fresh bytes in place,
+and the length and `Content-Length` stay unchanged. Otherwise the guest may
+return an optional `BodyReplace`, and the kernel recomputes `Content-Length`. A
+guest sees the whole message, so it does not need cross-unit state, and a
+replacement may be shorter, equal or longer than the original. A zero-length
+body has nothing to inspect or replace, so it produces no body event and the
+head is forwarded directly.
 
 ```yaml
 plugin:
@@ -254,23 +267,28 @@ plugin:
   head_policy: each
   body_policy: both
   body_mode: buffered
+  mutation_policy: redact
   max_buffered_body: 32768   # default 32 KiB; per message, both directions
   hook_budget_per_conn: 250ms
 ```
 
 - For a body with at least one byte, no body byte and no head byte is forwarded
-  before its event returns a verdict. A deny, an invalid or oversize
-  replacement, and a body above `max_buffered_body` close the connection with
-  zero bytes of the message at the peer. A zero-length body has no event and
-  nothing to replace, so only its head is forwarded. A transport error before the declared end is also refused: a
-  buffered body is never forwarded partially.
-- The kernel rewrites `Content-Length` to the replacement length and forwards
-  every other head byte unchanged. Identity `Content-Length` framing is the
-  only supported framing in this mode; `Transfer-Encoding` is refused before
-  the body is read.
+  before its event returns a verdict. A deny, an invalid span record, an invalid
+  or oversize replacement, and a body above `max_buffered_body` close the
+  connection with zero bytes of the message at the peer. A zero-length body has
+  no event and nothing to replace, so only its head is forwarded. A transport
+  error before the declared end is also refused: a buffered body is never
+  forwarded partially.
+- On the replacement path, the kernel rewrites `Content-Length` to the
+  replacement length and forwards every other head byte unchanged. The span
+  path masks in place and rewrites nothing. Identity `Content-Length` framing is
+  the only supported framing in this mode; `Transfer-Encoding` is refused
+  before the body is read.
 - A listener has exactly one body mechanism. `buffered` cannot be combined
   with `chunked: decode`, `sse: events`, `mutation_policy: replace` or
-  `overlap_bytes > 0`. `holdback_bytes` is not part of this release and cannot
+  `overlap_bytes > 0`. It can be combined with `mutation_policy: redact`, which
+  selects spans instead of a replacement body and does not require
+  `CapBodyReplace`. `holdback_bytes` is not part of this release and cannot
   be configured. `max_buffered_body` is accepted only with `buffered`.
 - Memory is bounded per direction by `max_buffered_body` plus one replacement
   buffer. The IN window is the larger of 40 KiB (the framed header minimum) and
@@ -280,18 +298,21 @@ plugin:
   validation fails and names both numbers. The Rust SDK's
   `wg_sdk::plugin!` macro sizes both windows explicitly (it wraps
   `wg_v4_plugin_window!`); the default `wg_v4_plugin!` windows are too small
-  for buffered mode because OUT must hold a whole replacement.
+  for buffered mode because the kernel derives both windows from
+  `max_buffered_body` whatever effect is selected.
 - Buffering trades latency for atomicity: the request reaches the upstream
   after its body arrives, and a buffered response is not streamed. SSE and
   long downloads stay on `framed`. `body_mode` applies to both inspected
   directions; use `body_policy` to select a direction.
-- `plugins/rust/examples/secret_redact/` is the conformance guest: it masks declared
-  JSON string fields (`password`, `token`, `secret`, `api_key`,
-  `authorization`, `access_token`, `refresh_token`) in a whole body, preserves
-  the body length, and denies a structurally malformed body. With
-  `overlap_bytes` it switches to detection: it scans `overlap + fresh` and
-  denies a split or complete key match. It is written on `wg-sdk`; its `.wasm`
-  is built with `wg_sdk::plugin!` for a 32 KiB message limit.
+- `plugins/rust/examples/secret_redact/` is the conformance guest: with
+  `mutation_policy: redact` it returns spans for declared JSON string fields
+  (`password`, `token`, `secret`, `api_key`, `authorization`, `access_token`,
+  `refresh_token`) in a whole body, preserves the body length, and denies a
+  structurally malformed body. It returns no body replacement and does not
+  declare `CapBodyReplace`. With `overlap_bytes` it switches to detection: it
+  scans `overlap + fresh` and denies a split or complete key match. It is
+  written on `wg-sdk`; its `.wasm` is built with `wg_sdk::plugin!` for a 32 KiB
+  message limit.
 
 ## Run a plugin locally
 
@@ -323,18 +344,21 @@ A fixture names the phase and carries the event block as base64:
 ```
 
 `phase` is required and is one of `lifecycle`, `request_headers`,
-`request_body`, `response_headers`, `response_body`, `sse_event` or `opaque`. `flags`,
-`state`, `conn` and `counters` are optional. A `request_body` or
-`response_body` fixture that exercises whole-body replacement sets
-`"body_replace": true`; the runner then adds the `InspectBodyReplace` plan bit
-and accepts OUT section 11 from a guest declaring `CapBodyReplace`. A body
-fixture may set `"overlap"` (base64) to exercise the section 7 prefix; the
-runner adds `CapOverlap` to the required capabilities. When
+`request_body`, `response_headers`, `response_body`, `sse_event` or `opaque`.
+`flags`, `state`, `conn` and `counters` are optional. A `request_body` or
+`response_body` fixture that exercises whole-body replacement
+sets `"body_replace": true`; the runner then adds the `InspectBodyReplace` plan
+bit and accepts OUT section 11 from a guest declaring `CapBodyReplace`. A
+fixture that exercises span redaction sets `"spans": true`; the runner adds
+`CapSpans` and accepts OUT section 9, and `expect.spans` compares `{start, end}`
+ranges in fresh-payload order. `spans` and `body_replace` are mutually
+exclusive. A body fixture may set `"overlap"` (base64) to exercise the section 7
+prefix; the runner adds `CapOverlap` to the required capabilities. When
 `headers` is present, `block` may be empty or hold only the start line; the
 runner appends the header lines before building the host index. `expect`
-compares the verdict and any listed `mutation`, `body_replace` or `state`.
-`plugin test` prints `PASS` or `FAIL` per file and exits non-zero when any
-fixture fails.
+compares the verdict and any listed `mutation`, `body_replace`, `spans` or
+`state`. `plugin test` prints `PASS` or `FAIL` per file and exits non-zero when
+any fixture fails.
 
 Keep one fixture directory per guest. The runner takes a single module and runs
 every file in the directory against it, so mixing guests in one directory
@@ -421,7 +445,7 @@ exports by hand.
 | `PeerAddr` | `from_words`, `is_ipv4`, `octets`, `as_ipv4`, `Display`; IPv4-mapped and IPv6 |
 | `Hook` | `Accept`, `Close` |
 | `Payload` | `overlap()`, `fresh()`, `byte()`, `find()`, `find_ci()`, `contains()`, searching across the overlap boundary |
-| `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `state`, `allow`, `deny` |
+| `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `spans`, `state`, `allow`, `deny` |
 | `Verdict` | `ALLOW`, `DENY`, `route(index)` |
 | `matcher::Matcher` | Allocation-free multi-pattern search: `find`, `matches`, case-insensitive variants |
 | `json::strings` | String-literal iterator with escape handling, key flag and container depth |
@@ -432,6 +456,7 @@ exports by hand.
 | Method | OUT section | Capability |
 |---|---|---|
 | `replace_same_len` | 6 mutation | `CapMutation` |
+| `spans` | 9 spans | `CapSpans` |
 | `replace`, `replace_body`, `rewrite_body` | 11 body replace | `CapBodyReplace` |
 | `state` | 5 state | `CapStateOut` |
 
@@ -547,8 +572,9 @@ header, routing and dial failures before the relay starts.
 ABI v4 is a smaller, fail-closed contract, not a drop-in reimplementation of
 every v3 feature. The following v3 behaviours are intentionally absent:
 
-- no mutation of opaque `stream` chunks; replacements are limited to
-  `body_policy` body events with `mutation_policy: replace`;
+- no mutation of opaque `stream` chunks; replacements and span masks are
+  limited to `body_policy` body events, with `mutation_policy: replace` for
+  replacements and `mutation_policy: redact` for spans;
 - no persistent state passed between arbitrary stream chunks; keep-alive
   state exists only in `http` mode, with the lifetime and ownership chosen by
   `state_scope` and `state_model`;
@@ -561,7 +587,8 @@ redesign, not just a rebuild.
 To upgrade, rebuild v3 modules as v4: export `wg_abi` and `wg_caps`, replace
 L7 hooks with `on_event`, and use the OUT envelope for state/replacements.
 Declare `CapLifecycle` on L4 modules. Code written against the initial v4
-body slice must now opt into replacements with `mutation_policy: replace`.
+body slice must now opt into replacements with `mutation_policy: replace` or
+into span masks with `mutation_policy: redact`.
 The [migration guide](migration-to-v4.md) maps each legacy hook and config key
 to its v4 replacement.
 

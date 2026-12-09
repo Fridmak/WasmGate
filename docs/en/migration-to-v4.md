@@ -47,7 +47,7 @@ need a different upstream per message.
 | `route_pools` | Supported for `once` and `headers`; rejected for `stream`. |
 | `body_policy` | `request`, `response` or `both`. Requires `data_mode: headers`. |
 | `max_body_bytes` | Default `1 MiB`; bounds the declared `Content-Length` before the body is read. |
-| `mutation_policy` | `none` by default. `replace` requires `body_policy` and a guest with `CapMutation`. |
+| `mutation_policy` | `none` by default. `replace` requires `body_policy` and a guest with `CapMutation`; `redact` requires `body_policy` and a guest with `CapSpans`. |
 | `inspect_timeout` | Default `3s` for one header block. |
 | `max_header_bytes` | Default `16 KiB`, hard cap `16389`; the header index accepts at most 512 fields. |
 | `hook_budget_per_conn` | Required and greater than zero for every listener with a plugin; bounds the measured guest time charged to one connection. There is no default. |
@@ -58,7 +58,8 @@ cannot inspect plaintext HTTP through an encrypted passthrough stream.
 ## State and replacements
 
 v4 effects travel in the OUT envelope. The guest must export both
-`wg_out_ptr` and `wg_out_len` when it declares `CapStateOut` or `CapMutation`.
+`wg_out_ptr` and `wg_out_len` when it declares `CapStateOut`, `CapMutation`,
+`CapSpans` or `CapBodyReplace`.
 
 - State is optional. The proxy keeps it only for guests that declare both state
   capabilities, and only for the header/body phases selected by `body_policy`.
