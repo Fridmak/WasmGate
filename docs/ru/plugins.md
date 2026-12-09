@@ -1,6 +1,6 @@
 # Плагины (ABI v4)
 
-WasmGate исполняет L4- и L7-плагины через `wazero`. Все девять собранных
+WasmGate исполняет L4- и L7-плагины через `wazero`. Все десять собранных
 [примеров](../../plugins/examples/README.md) используют ABI v4. Загрузчик
 отклоняет модули v3; старого рантайма и fallback нет. Экспорты, биты
 возможностей и формат сообщений описаны в [контракте ABI v4](plugin-abi-v4.md).
@@ -234,10 +234,10 @@ plugin:
   `max_buffered_body + 4224`; OUT-окно равно `max_buffered_body + 4224`. Гость
   обязан экспортировать `wg_buf_len >= inCap + outCap` и
   `wg_out_len >= outCap`. `max_memory_pages` должен покрывать оба окна, иначе
-  валидация падает и называет оба числа. Макрос Rust SDK
-  `wg_v4_plugin_window!` задаёт размеры окон явно; стандартные окна
-  `wg_v4_plugin!` слишком малы для буферного режима, потому что OUT должен
-  вмещать всю замену.
+  валидация падает и называет оба числа. Макрос Rust SDK `wg_sdk::plugin!`
+  задаёт размеры окон явно (внутри он использует `wg_v4_plugin_window!`);
+  стандартные окна `wg_v4_plugin!` слишком малы для буферного режима, потому
+  что OUT должен вмещать всю замену.
 - Буферизация меняет задержку на атомарность: запрос уходит в upstream после
   прихода тела, а буферный ответ не стримится. SSE и долгие выгрузки остаются
   на `framed`. `body_mode` применяется к обоим инспектируемым направлениям;
@@ -245,8 +245,9 @@ plugin:
 - `plugins/examples/secret_redact/` — эталонный гость: маскирует объявленные
   строковые поля JSON (`password`, `token`, `secret`, `api_key`,
   `authorization`, `access_token`, `refresh_token`) во всём теле, сохраняет
-  длину тела и отклоняет некорректный JSON. Его `.wasm` собран с
-  `wg_v4_plugin_window!` под лимит сообщения 32 КиБ.
+  длину тела и отклоняет структурно некорректное тело. Гость написан на
+  `wg-sdk`; его `.wasm` собран с `wg_sdk::plugin!` под лимит сообщения
+  32 КиБ.
 
 ## Локальный прогон плагина
 
@@ -292,11 +293,105 @@ OUT-секцию 11 от гостя с `CapBodyReplace`. Если задан `he
 Держите отдельный каталог фикстур на каждого гостя. Инструмент берёт один
 модуль и прогоняет все файлы каталога через него, поэтому разные гости в одном
 каталоге дают ошибки загрузки, похожие на провал фикстур. В репозитории
-принята раскладка `internal/plugindev/testdata/<guest>/*.json`.
+фикстуры гостя лежат рядом с ним (`plugins/examples/<guest>/fixtures`), а
+регрессионные фикстуры раннера — в `internal/plugindev/testdata/<guest>`.
 `plugin new` копирует встроенный шаблон и отказывается перезаписывать
 существующий каталог. Rust и target `wasm32-unknown-unknown` нужны только для
-сборки `.wasm`, а не для запуска инструмента. В README шаблона указано, что его
-сборка в окружении, где он создан, не проверялась.
+сборки `.wasm`, а не для запуска инструмента. Шаблон использует `wg-sdk 4.x`,
+собирается и тестируется в этом репозитории; команды сборки и `cargo test`
+перечислены в его README.
+
+## Плагин на SDK
+
+`plugins/sdk/` — крейт `wg-sdk 4.x`. Он оборачивает низкоуровневые биндинги
+`wg-common` в то, что нужно политике, и не добавляет модулю ни одного импорта.
+Версия крейта совпадает с major-версией ABI; переговоров о версии во время
+работы нет.
+
+```rust
+use wg_sdk::{caps, plugin, Ctx, Phase, Verdict};
+
+plugin!(caps::HTTP_HEADERS | caps::BODY_REPLACE, handle, 80 * 1024, 40 * 1024);
+
+fn handle(ctx: &mut Ctx<'_>) -> Verdict {
+    if ctx.flags().truncated() {
+        return Verdict::DENY;
+    }
+    match ctx.phase() {
+        Phase::RequestHeaders | Phase::ResponseHeaders => Verdict::ALLOW,
+        Phase::RequestBody | Phase::ResponseBody => redact(ctx),
+        Phase::Opaque => Verdict::DENY,
+    }
+}
+```
+
+`Phase` — это enum ABI, реэкспортированный SDK: новая фаза контракта ломает
+исчерпывающий `match` в политике, а не молча пропускается.
+
+| API | Назначение |
+|---|---|
+| `plugin!(caps, policy[, in_len, out_len])` | Экспорты, panic handler, окна IN/OUT |
+| `Ctx` | `phase()`, `flags()`, `body()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `state`, `allow`, `deny` |
+| `Verdict` | `ALLOW`, `DENY`, `route(index)` |
+| `matcher::Matcher` | Поиск по нескольким подстрокам без аллокаций: `find`, `matches`, варианты без учёта регистра |
+| `json::strings` | Итератор строковых литералов с обработкой экранирования, признаком ключа и глубиной контейнера |
+| `State` / `Bytes<N>` | Типизированное состояние фиксированного размера с явными ошибками missing, size и overflow |
+
+`Out` отображает каждый эффект на существующую секцию и cap-бит:
+
+| Метод | OUT-секция | Capability |
+|---|---|---|
+| `replace_same_len` | 6 mutation | `CapMutation` |
+| `replace`, `replace_body`, `rewrite_body` | 11 body replace | `CapBodyReplace` |
+| `state` | 5 state | `CapStateOut` |
+
+SDK — библиотека разбора: она не использует WASI, сокеты, файлы, часы и
+генератор случайных чисел. Go-тест читает собранный модуль шаблона и
+проверяет, что секция импортов пуста (`I7.1`, `A44`).
+
+Та же функция политики запускается под `cargo test` через
+`wg_sdk::testing::run` с фейковым `Ctx` и разобранным `Outcome`:
+
+```rust
+#[test]
+fn allows_a_head() {
+    let mut out = [0u8; 64];
+    let mut scratch = [0u8; 64];
+    let mut test = wg_sdk::testing::Test::new(
+        wg_sdk::Phase::RequestHeaders,
+        b"",
+        &mut out,
+        &mut scratch,
+    );
+    test.request_line = Some(wg_sdk::RequestLine {
+        method: b"GET",
+        target: b"/",
+        version: b"HTTP/1.1",
+    });
+    assert_eq!(
+        wg_sdk::testing::run(test, inspect).verdict,
+        wg_sdk::Verdict::ALLOW
+    );
+}
+```
+
+`plugins/template/` — стартовая точка, которую копирует `wasmgate plugin new`;
+она собирается и тестируется в этом репозитории.
+`plugins/examples/secret_redact/` — эталонный гость уровня SDK;
+`plugins/examples/http_body_guard/` сохраняет реализацию на голом
+`wg-common` как низкоуровневый пример.
+
+Сборка и проверка SDK и гостей:
+
+```bash
+cd plugins/sdk
+cargo test --locked
+
+cd ../examples
+cargo test --locked -p wg-common -p secret_redact
+cargo build --locked --workspace --release --target wasm32-unknown-unknown
+```
 
 ## Песочница и миграция
 
@@ -337,8 +432,11 @@ L7-хуки на `on_event` и используйте OUT для состоян�
 хуков и параметров конфигурации — в [руководстве по миграции](migration-to-v4.md).
 
 ```bash
-cd plugins/examples
-cargo test --locked -p wg-common
+cd plugins/sdk
+cargo test --locked
+
+cd ../examples
+cargo test --locked -p wg-common -p secret_redact
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 ```
 

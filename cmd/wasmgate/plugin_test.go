@@ -145,7 +145,7 @@ func TestPluginNewCopiesTemplateAndRefusesOverwrite(t *testing.T) {
 		t.Fatalf("output = %q", stdout)
 	}
 	target := filepath.Join(dir, "demo")
-	for _, rel := range []string{"Cargo.toml", "README.md", ".gitignore", "src/lib.rs", ".cargo/config.toml", "fixtures/allow.json"} {
+	for _, rel := range []string{"Cargo.toml", "Cargo.lock", "README.md", ".gitignore", "src/lib.rs", ".cargo/config.toml", "fixtures/allow.json"} {
 		if _, err := os.Stat(filepath.Join(target, rel)); err != nil {
 			t.Fatalf("missing %s: %v", rel, err)
 		}
@@ -157,8 +157,15 @@ func TestPluginNewCopiesTemplateAndRefusesOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(readme), "has not been built") {
-		t.Fatalf("README does not state the build was not verified: %s", readme)
+	if !strings.Contains(string(readme), "wg-sdk") || !strings.Contains(string(readme), "cargo test") {
+		t.Fatalf("README does not describe the SDK template: %s", readme)
+	}
+	lib, err := os.ReadFile(filepath.Join(target, "src", "lib.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(lib), "plugin!(wg_sdk::caps::") {
+		t.Fatalf("template lib.rs does not use the SDK macro: %s", lib)
 	}
 	libPath := filepath.Join(target, "src", "lib.rs")
 	if err := os.WriteFile(libPath, []byte("// keep me\n"), 0o644); err != nil {

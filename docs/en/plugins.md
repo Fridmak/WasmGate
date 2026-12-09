@@ -1,6 +1,6 @@
 # Plugins (ABI v4)
 
-WasmGate runs L4 lifecycle and L7 plugins through `wazero`. All nine prebuilt
+WasmGate runs L4 lifecycle and L7 plugins through `wazero`. All ten prebuilt
 [reference guests](../../plugins/examples/README.md) use ABI v4. The loader
 rejects legacy modules; there is no v3 runtime or fallback. For exports,
 capability bits, and wire layout, see the [ABI v4 contract](plugin-abi-v4.md).
@@ -232,9 +232,9 @@ plugin:
   guest must export `wg_buf_len >= inCap + outCap` and
   `wg_out_len >= outCap`. `max_memory_pages` must cover both windows, otherwise
   validation fails and names both numbers. The Rust SDK's
-  `wg_v4_plugin_window!` macro sizes both windows explicitly; the default
-  `wg_v4_plugin!` windows are too small for buffered mode because OUT must
-  hold a whole replacement.
+  `wg_sdk::plugin!` macro sizes both windows explicitly (it wraps
+  `wg_v4_plugin_window!`); the default `wg_v4_plugin!` windows are too small
+  for buffered mode because OUT must hold a whole replacement.
 - Buffering trades latency for atomicity: the request reaches the upstream
   after its body arrives, and a buffered response is not streamed. SSE and
   long downloads stay on `framed`. `body_mode` applies to both inspected
@@ -242,8 +242,9 @@ plugin:
 - `plugins/examples/secret_redact/` is the conformance guest: it masks declared
   JSON string fields (`password`, `token`, `secret`, `api_key`,
   `authorization`, `access_token`, `refresh_token`) in a whole body, preserves
-  the body length, and denies invalid JSON. Its `.wasm` is built with
-  `wg_v4_plugin_window!` for a 32 KiB message limit.
+  the body length, and denies a structurally malformed body. It is written on
+  `wg-sdk`; its `.wasm` is built with `wg_sdk::plugin!` for a 32 KiB message
+  limit.
 
 ## Run a plugin locally
 
@@ -287,14 +288,108 @@ fixture fails.
 
 Keep one fixture directory per guest. The runner takes a single module and runs
 every file in the directory against it, so mixing guests in one directory
-produces load errors that read like fixture failures. The repository follows
-this layout: `internal/plugindev/testdata/<guest>/*.json`.
+produces load errors that read like fixture failures. The repository keeps
+guest fixtures beside the guest (`plugins/examples/<guest>/fixtures`) and the
+runner regression fixtures in `internal/plugindev/testdata/<guest>`.
 
 `plugin run --json` and `plugin test --json` print machine-readable results.
 `plugin new` copies the embedded template and refuses to overwrite an existing
 directory. Rust and the `wasm32-unknown-unknown` target are needed only to
-build the `.wasm`, not to run the tool. The template README states that its
-build was not verified in the environment that generated it.
+build the `.wasm`, not to run the tool. The template uses `wg-sdk 4.x` and is
+built and tested in this repository; its README lists the build and
+`cargo test` commands.
+
+## Write a plugin on the SDK
+
+`plugins/sdk/` is the `wg-sdk 4.x` crate. It wraps the raw `wg-common` ABI
+bindings in the pieces a policy needs, without adding an import to the module.
+The crate version tracks the ABI major version; there is no runtime
+negotiation.
+
+```rust
+use wg_sdk::{caps, plugin, Ctx, Phase, Verdict};
+
+plugin!(caps::HTTP_HEADERS | caps::BODY_REPLACE, handle, 80 * 1024, 40 * 1024);
+
+fn handle(ctx: &mut Ctx<'_>) -> Verdict {
+    if ctx.flags().truncated() {
+        return Verdict::DENY;
+    }
+    match ctx.phase() {
+        Phase::RequestHeaders | Phase::ResponseHeaders => Verdict::ALLOW,
+        Phase::RequestBody | Phase::ResponseBody => redact(ctx),
+        Phase::Opaque => Verdict::DENY,
+    }
+}
+```
+
+`Phase` is the ABI enum, re-exported by the SDK: adding a phase to the contract
+makes an exhaustive policy match fail to compile instead of silently skipping
+the event.
+
+| API | Purpose |
+|---|---|
+| `plugin!(caps, policy[, in_len, out_len])` | Exports, panic handler, IN/OUT windows |
+| `Ctx` | `phase()`, `flags()`, `body()`, `headers()`, `request_line()`, `state::<T>()`, `out()` |
+| `Out` | `replace_body`, `replace`, `replace_same_len`, `rewrite_body`, `state`, `allow`, `deny` |
+| `Verdict` | `ALLOW`, `DENY`, `route(index)` |
+| `matcher::Matcher` | Allocation-free multi-pattern search: `find`, `matches`, case-insensitive variants |
+| `json::strings` | String-literal iterator with escape handling, key flag and container depth |
+| `State` / `Bytes<N>` | Fixed-size typed state with explicit missing, size and overflow errors |
+
+`Out` maps each effect to an existing section and capability bit:
+
+| Method | OUT section | Capability |
+|---|---|---|
+| `replace_same_len` | 6 mutation | `CapMutation` |
+| `replace`, `replace_body`, `rewrite_body` | 11 body replace | `CapBodyReplace` |
+| `state` | 5 state | `CapStateOut` |
+
+The SDK is a parsing library: it uses no WASI, socket, file, clock, or random
+source. A Go test reads the built template module and asserts that the import
+section is empty (`I7.1`, `A44`).
+
+The same policy function runs under `cargo test` through
+`wg_sdk::testing::run`, with a fake `Ctx` and a decoded `Outcome`:
+
+```rust
+#[test]
+fn allows_a_head() {
+    let mut out = [0u8; 64];
+    let mut scratch = [0u8; 64];
+    let mut test = wg_sdk::testing::Test::new(
+        wg_sdk::Phase::RequestHeaders,
+        b"",
+        &mut out,
+        &mut scratch,
+    );
+    test.request_line = Some(wg_sdk::RequestLine {
+        method: b"GET",
+        target: b"/",
+        version: b"HTTP/1.1",
+    });
+    assert_eq!(
+        wg_sdk::testing::run(test, inspect).verdict,
+        wg_sdk::Verdict::ALLOW
+    );
+}
+```
+
+`plugins/template/` is the starting point copied by `wasmgate plugin new`; it
+is built and tested in this repository. `plugins/examples/secret_redact/` is
+the SDK-level conformance guest; `plugins/examples/http_body_guard/` keeps the
+raw `wg-common` implementation as the low-level reference.
+
+Build and test the SDK and the guests:
+
+```bash
+cd plugins/sdk
+cargo test --locked
+
+cd ../examples
+cargo test --locked -p wg-common -p secret_redact
+cargo build --locked --workspace --release --target wasm32-unknown-unknown
+```
 
 ## Sandbox and migration
 
@@ -334,11 +429,14 @@ body slice must now opt into replacements with `mutation_policy: replace`.
 The [migration guide](migration-to-v4.md) maps each legacy hook and config key
 to its v4 replacement.
 
-Build and check the reference guests:
+Build and check the SDK and the reference guests:
 
 ```bash
-cd plugins/examples
-cargo test --locked -p wg-common
+cd plugins/sdk
+cargo test --locked
+
+cd ../examples
+cargo test --locked -p wg-common -p secret_redact
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 ```
 
