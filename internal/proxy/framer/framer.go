@@ -19,22 +19,29 @@ type Kind uint8
 const (
 	// Identity is Content-Length framing with a known decoded length.
 	Identity Kind = iota + 1
-	// Chunked is Transfer-Encoding: chunked. The adapter is planned for P3.
+	// Chunked is Transfer-Encoding: chunked. The chunked adapter decodes it
+	// and forwards the original wire bytes.
 	Chunked
-	// SSE is text/event-stream event framing. The adapter is planned for P3.
+	// SSE is text/event-stream event framing. The SSE adapter splits the body
+	// at event boundaries and forwards the original wire bytes.
 	SSE
 )
 
 // Framing is the body framing decision derived from one parsed head.
 type Framing struct {
-	// Kind selects the body adapter. Identity is the only implemented kind.
+	// Kind selects the body adapter: identity, chunked, or SSE events on top
+	// of identity or chunked bytes.
 	Kind Kind
 	// Length is the declared body length in bytes. It is zero when the head
-	// declares no body and is never negative or above Limits.MaxBody.
+	// declares no body, for chunked framing, and never negative. For SSE it
+	// is the declared length or zero when the response is chunked.
 	Length int64
 	// HeadReq reports that the request method was HEAD, so the response has
 	// no body regardless of its Content-Length.
 	HeadReq bool
+	// SSEChunked reports that an SSE body is carried by chunked framing. It is
+	// set only when Kind is SSE and means the event adapter decodes chunks.
+	SSEChunked bool
 }
 
 // Unit is one bounded piece of a message body.
@@ -55,8 +62,17 @@ type Limits struct {
 	MaxHead int
 	// MaxUnit is the largest body unit in bytes. Zero disables splitting.
 	MaxUnit int
-	// MaxBody is the largest declared body length in bytes.
+	// MaxBody is the largest declared body length in bytes. For chunked
+	// framing it bounds one chunk and the decoded total. SSE event framing
+	// has no cumulative limit; callers pass math.MaxInt64 instead.
 	MaxBody int64
+	// AllowChunked accepts Transfer-Encoding: chunked and reports Kind
+	// Chunked. Zero keeps the pre-P3 refusal.
+	AllowChunked bool
+	// AllowSSE accepts a text/event-stream response body as Kind SSE. A
+	// chunked SSE body is accepted even when AllowChunked is false, because
+	// the event adapter decodes the chunks itself.
+	AllowSSE bool
 }
 
 // ErrFraming reports an unsupported or invalid HTTP/1 body framing.

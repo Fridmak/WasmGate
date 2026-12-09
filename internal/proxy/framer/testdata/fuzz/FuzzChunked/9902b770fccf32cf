@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("0000005\r\n00000\r\n0\r\n\r\n")
+uint32(1048574)
+byte('\'')
