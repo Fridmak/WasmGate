@@ -71,7 +71,7 @@ func (s *Session) acceptFirstBody(ctx context.Context, dir direction, data []byt
 // an unauthorized or length-changing replacement, commits state on allow and
 // applies an allowed replacement in place.
 func (s *Session) inspectFirstUnit(ctx context.Context, dir direction, u framer.Unit) error {
-	result, err := s.dispatchBodyUnit(ctx, dir, u.Payload, u.Flags)
+	result, err := s.dispatchBodyUnit(ctx, phaseFor(dir), dir, u.Payload, u.Flags)
 	if err != nil {
 		return err
 	}

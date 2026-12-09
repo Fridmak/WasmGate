@@ -11,12 +11,13 @@ import (
 // dispatchBodyUnit sends one body unit to the guest and refuses anything but an
 // allow verdict. It is the single dispatch point shared by the streaming
 // adapters and the one-exchange compatibility path, so the verdict rule and the
-// discard metric cannot drift between the two modes.
+// discard metric cannot drift between the two modes. phase is the body phase of
+// the unit: request body, response body, or an SSE event.
 //
 // Truncated units are dispatched as well: the guest sees the bytes it was
 // given, but the caller must not apply effects from them.
-func (s *Session) dispatchBodyUnit(ctx context.Context, dir direction, payload []byte, flags abi4.Flags) (abi4.EventResult, error) {
-	result, err := s.call.OnEventResult(ctx, s.connID, phaseFor(dir), flags, abi4.Event{
+func (s *Session) dispatchBodyUnit(ctx context.Context, phase abi4.Phase, dir direction, payload []byte, flags abi4.Flags) (abi4.EventResult, error) {
+	result, err := s.call.OnEventResult(ctx, s.connID, phase, flags, abi4.Event{
 		Block: payload, State: s.states.bytes(dir),
 	})
 	if err != nil {

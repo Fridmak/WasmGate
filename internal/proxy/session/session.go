@@ -15,6 +15,7 @@ import (
 	"wasmgate/internal/observe"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
 	"wasmgate/internal/proxy/framer"
+	"wasmgate/internal/proxy/relay"
 )
 
 // HeadPolicy selects how many request heads of one connection are inspected.
@@ -107,6 +108,12 @@ type Options struct {
 	Mutation MutationMode
 	// BodyMode selects framed streaming or whole-message buffering.
 	BodyMode BodyMode
+	// Chunked accepts Transfer-Encoding: chunked bodies and inspects their
+	// decoded payload. It is resolved from the listener's chunked key.
+	Chunked bool
+	// SSE inspects a text/event-stream response body as phase 6 events. It
+	// is resolved from the listener's sse key and requires a framed body.
+	SSE bool
 	// MaxBufferedBody bounds one buffered message body in bytes and one
 	// replacement body. It is zero unless BodyMode is BodyBuffered.
 	MaxBufferedBody int64
@@ -254,6 +261,9 @@ var (
 	errEventEffects   = errors.New("proxy: effects are not enabled for this event")
 	errPinnedModel    = errors.New("proxy: state_model pinned requires a pinning engine")
 	errPinnedScope    = errors.New("proxy: state_model pinned requires state_scope connection")
+	errSSEBuffered    = errors.New("proxy: sse events cannot be combined with body_mode buffered")
+	errSSEMutation    = errors.New("proxy: sse events cannot be combined with mutation_policy replace")
+	errChunkedBuffer  = errors.New("proxy: chunked decoding cannot be combined with body_mode buffered")
 )
 
 // Session is one HTTP/1 connection under inspection. It is created before the
@@ -314,6 +324,15 @@ func New(ctx context.Context, eng Engine, o Options, connID uint64, metrics *obs
 	}
 	if o.BodyMode != BodyFramed && o.BodyMode != BodyBuffered {
 		return nil, fmt.Errorf("proxy: invalid body mode %d", o.BodyMode)
+	}
+	if o.SSE && o.BodyMode == BodyBuffered {
+		return nil, errSSEBuffered
+	}
+	if o.SSE && o.Mutation == MutationReplace {
+		return nil, errSSEMutation
+	}
+	if o.Chunked && o.BodyMode == BodyBuffered {
+		return nil, errChunkedBuffer
 	}
 	if o.BodyMode == BodyBuffered {
 		if o.Body == BodyNone {
@@ -419,9 +438,12 @@ func InspectFirstHead(ctx context.Context, eng Engine, o Options, connID uint64,
 // firstMode reports whether the session runs the one-exchange compatibility
 // path: only the first request is inspected, and a framed body policy frames
 // it. Buffered bodies always use the per-message loop, which delays the head
-// until the body verdict.
+// until the body verdict. Chunked and SSE bodies also use the loop because
+// their units are decoded from a stream and cannot be replayed from a single
+// pre-dial read.
 func (s *Session) firstMode() bool {
-	return s.o.HeadPolicy == HeadFirst && s.o.Body != BodyNone && s.o.BodyMode == BodyFramed
+	return s.o.HeadPolicy == HeadFirst && s.o.Body != BodyNone && s.o.BodyMode == BodyFramed &&
+		!s.o.Chunked && !s.o.SSE
 }
 
 // Close releases the pinned instance, if any. It is safe to call twice and is
@@ -464,9 +486,17 @@ func (s *Session) prepareHead(ctx context.Context, head []byte, first bool) (hea
 	return string(head[:line.MethodLen]) == "HEAD", f, verdict, nil
 }
 
-// limits returns the framing bounds shared by both directions.
+// limits returns the framing bounds and the framing policy shared by both
+// directions. MaxUnit is the relay buffer size, which bounds one body unit and
+// one SSE event.
 func (s *Session) limits() framer.Limits {
-	return framer.Limits{MaxHead: s.o.MaxHeader, MaxBody: s.o.MaxBody}
+	return framer.Limits{
+		MaxHead:      s.o.MaxHeader,
+		MaxUnit:      relay.IdleBufferSize,
+		MaxBody:      s.o.MaxBody,
+		AllowChunked: s.o.Chunked,
+		AllowSSE:     s.o.SSE,
+	}
 }
 
 // inspectHead dispatches one head event, refuses header mutation and commits
@@ -502,18 +532,26 @@ func (s *Session) inspectHead(ctx context.Context, dir direction, phase abi4.Pha
 }
 
 // bodyAdapter builds the adapter for one direction. Inspected directions use
-// the framed or buffered adapter; uninspected ones use head-only, which
-// forwards the body without producing plugin events. Both still enforce the
-// declared length, so the next message starts at the same byte.
+// the framed, buffered, chunked or SSE adapter; uninspected ones use head-only
+// for identity framing or the chunked adapter without dispatched events. Every
+// adapter still enforces the declared framing, so the next message starts at
+// the same byte.
 func (s *Session) bodyAdapter(inspect bool, head []byte, r *connReader, f framer.Framing) (BodyAdapter, error) {
-	if f.Kind != framer.Identity {
+	mutate := inspect && s.o.Mutation == MutationReplace
+	switch f.Kind {
+	case framer.Identity:
+		if inspect {
+			if s.o.BodyMode == BodyBuffered {
+				return newBufferedAdapter(head, r, f, s.o.MaxBufferedBody)
+			}
+			return newFramedAdapter(r, f, s.limits(), mutate)
+		}
+		return newHeadOnlyAdapter(r, f, s.limits())
+	case framer.Chunked:
+		return newChunkedAdapter(r, s.limits(), mutate)
+	case framer.SSE:
+		return newSSEAdapter(r, f, s.limits(), mutate)
+	default:
 		return nil, fmt.Errorf("%w: framing kind %d", framer.ErrFraming, f.Kind)
 	}
-	if inspect {
-		if s.o.BodyMode == BodyBuffered {
-			return newBufferedAdapter(head, r, f, s.o.MaxBufferedBody)
-		}
-		return newFramedAdapter(r, f, s.limits(), s.o.Mutation == MutationReplace)
-	}
-	return newHeadOnlyAdapter(r, f, s.limits())
 }
