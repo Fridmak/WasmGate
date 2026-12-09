@@ -221,10 +221,21 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			return
 		}
 		client = tlsConn
+		state := tlsConn.ConnectionState()
+		// Defence in depth: config validation refuses h2 with HTTP/1
+		// inspection, so a snapshot that reaches this point without a
+		// refusal must close the connection instead of handing an h2 stream
+		// to the HTTP/1 parser.
+		if state.NegotiatedProtocol == config.ALPNH2 &&
+			(rl.Pipeline.Mode == pruntime.PluginHeaders || rl.Pipeline.Mode == pruntime.PluginHTTP) {
+			p.log.Warn("h2 negotiated on an HTTP/1 inspection listener; closing",
+				"listener", listenerName,
+			)
+			return
+		}
 		if wantConnInfo {
 			// NegotiatedProtocol is the single protocol this listener chose;
 			// in passthrough mode the guest instead sees the client's offer.
-			state := tlsConn.ConnectionState()
 			sniBytes = []byte(state.ServerName)
 			alpnBytes = []byte(state.NegotiatedProtocol)
 		}
