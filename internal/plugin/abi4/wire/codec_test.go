@@ -59,3 +59,12 @@ func TestSectionTableValidation(t *testing.T) {
 func TestEnvelopeTableValidation(t *testing.T) {
 	TestSectionTableValidation(t)
 }
+
+func TestSectionKinds(t *testing.T) {
+	if SectionSpans != 9 {
+		t.Fatalf("SectionSpans = %d, want 9", SectionSpans)
+	}
+	if !(SectionCounters < SectionSpans && SectionSpans < SectionBodyReplace) {
+		t.Fatal("OUT section kinds are not ordered")
+	}
+}

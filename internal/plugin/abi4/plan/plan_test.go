@@ -62,6 +62,16 @@ func TestPlanRequiredCaps(t *testing.T) {
 	}
 }
 
+func TestCapSpans(t *testing.T) {
+	if CapSpans != 1<<9 {
+		t.Fatalf("CapSpans = %#x, want %#x", CapSpans, Caps(1<<9))
+	}
+	p := InspectRequestHeaders | InspectRequestBody | InspectResponseHeaders | InspectResponseBody | InspectBodyReplace
+	if p.RequiredCaps().Has(CapSpans) {
+		t.Fatal("RequiredCaps implied CapSpans from a plan bit")
+	}
+}
+
 func TestValidateVerdict(t *testing.T) {
 	if err := ValidateVerdict(VerdictAllow, 0); err != nil {
 		t.Fatalf("allow: %v", err)

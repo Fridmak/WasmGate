@@ -188,11 +188,15 @@ const (
 	CapMutation
 	// CapLifecycle declares the L4 lifecycle exports used by InspectLifecycle.
 	CapLifecycle
+	// CapSpans declares OUT section 9, the fresh body ranges a guest asks the
+	// kernel to mask in place. It applies to body events only and is never
+	// implied by a plan bit.
+	CapSpans Caps = 1 << 9
 	// CapOverlap allows IN section 7, the already-seen body prefix prepended to
 	// a body event. It is opt-in through the listener's overlap_bytes key.
 	CapOverlap Caps = 1 << 11
 	// CapRateCounters enables IN section 8, the pre-dial rate-limiter snapshot.
-	// Bit 11 is CapOverlap; 9-10 stay reserved for spans and header ops.
+	// Bit 11 is CapOverlap; 10 stays reserved for header ops.
 	CapRateCounters Caps = 1 << 12
 	// CapSSEEvents enables phase 6, one event per text/event-stream event of
 	// the response body. The listener must also opt into sse: events.

@@ -20,6 +20,7 @@ const (
 	SectionMutation    = 6
 	SectionOverlap     = 7
 	SectionCounters    = 8
+	SectionSpans       = 9
 	SectionBodyReplace = 11
 )
 
