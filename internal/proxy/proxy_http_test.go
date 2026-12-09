@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -514,8 +515,104 @@ func BenchmarkHeadersBody(b *testing.B) {
 	}
 }
 
-// benchBodyWithMode runs one connection that moves b.N chunks of bodyChunk bytes.
-// bodyPolicy "" uses the echo backend and writes the body after a GET. Policy
+// BenchmarkPluginLadder measures one 32 KiB HTTP request per operation through
+// the same proxy and backend at every inspection level that runs a guest over a
+// long-lived connection: no plugin, one request head, every request head,
+// Authorization masking by the reference secret_redact guest, and per-chunk
+// stream events. The rows answer "what does each level cost" on one machine;
+// BenchmarkProxyComparison answers "how fast is the relay against other
+// proxies". Whole-body buffering and body span redaction are not covered here;
+// the kernel side of span redaction is BenchmarkApplySpans and
+// BenchmarkFramedHoldback.
+func BenchmarkPluginLadder(b *testing.B) {
+	const size = 32 << 10
+	plain := bytes.Repeat([]byte("a"), size)
+	guest, err := os.ReadFile("../../plugins/rust/examples/secret_redact/secret_redact.wasm")
+	if err != nil {
+		b.Fatalf("read secret_redact guest: %v", err)
+	}
+	verdict := func(mode string) config.PluginConfig {
+		return config.PluginConfig{
+			Wasm:           v4Verdict(0),
+			DataMode:       mode,
+			Timeout:        time.Second,
+			MaxHeaderBytes: 1024,
+			InspectTimeout: time.Second,
+		}
+	}
+
+	cases := []struct {
+		name string
+		body []byte
+		auth bool
+		mut  func(*config.ListenerConfig)
+	}{
+		{"l4", plain, false, func(*config.ListenerConfig) {}},
+		{"headers", plain, false, func(lc *config.ListenerConfig) {
+			lc.Plugin = verdict(config.DataModeHeaders)
+		}},
+		{"http_each", plain, false, func(lc *config.ListenerConfig) {
+			p := verdict(config.DataModeHTTP)
+			p.HeadPolicy = config.HeadPolicyEach
+			lc.Plugin = p
+		}},
+		{"http_headops", plain, true, func(lc *config.ListenerConfig) {
+			lc.Plugin = config.PluginConfig{
+				Wasm:           guest,
+				DataMode:       config.DataModeHTTP,
+				HeadPolicy:     config.HeadPolicyEach,
+				HeaderOps:      true,
+				Timeout:        time.Second,
+				MaxHeaderBytes: 1024,
+				InspectTimeout: time.Second,
+			}
+		}},
+		{"stream", plain, false, func(lc *config.ListenerConfig) {
+			lc.Plugin = verdict(config.DataModeStream)
+		}},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Length", "0")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer backend.Close()
+			cfg := validated(b, edgeConfig([]string{backend.Listener.Addr().String()}, tc.mut))
+			addr := startServer(b, NewServer(testLogger(), NewRuntime(cfg), nil))
+			client := &http.Client{Transport: &http.Transport{
+				DisableCompression:  true,
+				MaxIdleConnsPerHost: 1,
+			}}
+			defer client.CloseIdleConnections()
+			url := "http://" + addr + "/bench"
+			b.ReportAllocs()
+			b.SetBytes(int64(len(tc.body)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(tc.body))
+				if err != nil {
+					b.Fatal(err)
+				}
+				req.ContentLength = int64(len(tc.body))
+				req.Header.Set("Content-Type", "application/json")
+				if tc.auth {
+					req.Header.Set("Authorization", "Bearer s3cr3t")
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					b.Fatalf("do: %v", err)
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+		})
+	}
+}
+
+// benchBodyWithMode runs one connection that moves b.N chunks of bodyChunk bytes.// bodyPolicy "" uses the echo backend and writes the body after a GET. Policy
 // request posts a Content-Length body to a sink backend. Policy response GETs
 // from a source backend that streams a Content-Length body; nothing is written
 // during the timed loop.
