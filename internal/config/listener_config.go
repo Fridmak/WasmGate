@@ -111,6 +111,11 @@ const (
 	// BodyModeBuffered accumulates one whole message body and dispatches one
 	// body event before forwarding anything.
 	BodyModeBuffered = "buffered"
+	// ALPNH2 is the HTTP/2 over TLS application protocol identifier. It is
+	// valid only on listeners that do not inspect HTTP/1.
+	ALPNH2 = "h2"
+	// ALPNHTTP1 is the HTTP/1.1 application protocol identifier.
+	ALPNHTTP1 = "http/1.1"
 )
 
 // ListenerConfig describes a single front-facing TCP listener.
@@ -139,8 +144,14 @@ type TLSConfig struct {
 	KeyFile          string        `yaml:"key_file"`          // path to PEM private key
 	MinVersion       string        `yaml:"min_version"`       // "1.2" (default) or "1.3"
 	HandshakeTimeout time.Duration `yaml:"handshake_timeout"` // TLS handshake deadline (default 10s)
-	CertPEM          []byte        `yaml:"-"`                 // inline PEM cert for programmatic/test use
-	KeyPEM           []byte        `yaml:"-"`                 // inline PEM key for programmatic/test use
+	// ALPN lists the application protocols advertised during the handshake in
+	// order of preference. Accepted values are "h2" and "http/1.1"; an empty
+	// list leaves NextProtos unset, so the ServerHello carries no ALPN
+	// extension. "h2" is refused with the HTTP/1 inspection modes headers and
+	// http.
+	ALPN    []string `yaml:"alpn"`
+	CertPEM []byte   `yaml:"-"` // inline PEM cert for programmatic/test use
+	KeyPEM  []byte   `yaml:"-"` // inline PEM key for programmatic/test use
 }
 
 // Enabled reports whether TLS termination is configured.
@@ -459,6 +470,23 @@ func (l *ListenerConfig) Validate() error {
 	}
 	if l.Plugin.InspectTimeout < 0 {
 		return errors.New("plugin.inspect_timeout cannot be negative")
+	}
+	if len(l.TLS.ALPN) > 0 {
+		seen := make(map[string]struct{}, len(l.TLS.ALPN))
+		for _, proto := range l.TLS.ALPN {
+			switch proto {
+			case ALPNH2, ALPNHTTP1:
+			default:
+				return fmt.Errorf("unknown tls.alpn %q (want h2 or http/1.1)", proto)
+			}
+			if _, dup := seen[proto]; dup {
+				return fmt.Errorf("duplicate tls.alpn %q", proto)
+			}
+			seen[proto] = struct{}{}
+			if proto == ALPNH2 && (l.Plugin.DataMode == DataModeHeaders || l.Plugin.DataMode == DataModeHTTP) {
+				return fmt.Errorf("tls.alpn h2 cannot be combined with plugin.data_mode %s: HTTP/1 inspection cannot parse HTTP/2", l.Plugin.DataMode)
+			}
+		}
 	}
 	if l.TLS.Enabled() {
 		hasFiles := l.TLS.CertFile != "" && l.TLS.KeyFile != ""
