@@ -58,16 +58,28 @@ func (e *Engine) validateEvent(ctx context.Context, phase Phase, flags Flags, ev
 	if flags&(FlagClientToServer|FlagServerToClient) == (FlagClientToServer | FlagServerToClient) {
 		return errors.New("abi4: event cannot carry both directions")
 	}
-	truncatedBody := (phase == PhaseRequestBody || phase == PhaseResponseBody) &&
-		flags&(FlagLast|FlagTruncated) == FlagLast|FlagTruncated
-	if len(ev.Block) == 0 && !truncatedBody {
+	if len(ev.Block) == 0 && len(ev.Overlap) == 0 {
 		return errors.New("abi4: empty event")
+	}
+	if len(ev.Overlap) != 0 {
+		if phase != PhaseRequestBody && phase != PhaseResponseBody {
+			return errors.New("abi4: overlap requires a body phase")
+		}
+		if len(ev.Overlap) > MaxOverlap {
+			return fmt.Errorf("abi4: overlap is %d bytes, maximum is %d", len(ev.Overlap), MaxOverlap)
+		}
+		if ev.Index != nil || ev.Start != nil || ev.Conn != nil {
+			return errors.New("abi4: overlap cannot be combined with HTTP metadata")
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if ev.State != nil && !e.caps.Has(CapStateIn) {
 		return errors.New("abi4: input state requires CapStateIn")
+	}
+	if len(ev.Overlap) != 0 && !e.caps.Has(CapOverlap) {
+		return errors.New("abi4: overlap requires CapOverlap")
 	}
 	return nil
 }

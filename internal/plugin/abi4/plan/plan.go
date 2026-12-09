@@ -163,8 +163,11 @@ const (
 	CapMutation
 	// CapLifecycle declares the L4 lifecycle exports used by InspectLifecycle.
 	CapLifecycle
+	// CapOverlap allows IN section 7, the already-seen body prefix prepended to
+	// a body event. It is opt-in through the listener's overlap_bytes key.
+	CapOverlap Caps = 1 << 11
 	// CapRateCounters enables IN section 8, the pre-dial rate-limiter snapshot.
-	// Bit 12 keeps 9-11 free for the spans, header-ops and overlap capabilities.
+	// Bit 11 is CapOverlap; 9-10 stay reserved for spans and header ops.
 	CapRateCounters Caps = 1 << 12
 	// CapSSEEvents enables phase 6, one event per text/event-stream event of
 	// the response body. The listener must also opt into sse: events.
