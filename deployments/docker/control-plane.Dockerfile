@@ -11,6 +11,7 @@ FROM golang:1.27-alpine AS dataplane
 WORKDIR /src
 
 COPY go.mod go.sum ./
+COPY plugins ./plugins
 RUN go mod download
 
 COPY cmd ./cmd
