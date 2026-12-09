@@ -45,3 +45,6 @@ deployments/observability/secrets/*
 
 # Local working material: never part of the product documentation
 local/
+
+# Cargo build output from any plugin workspace
+plugins/**/target/
