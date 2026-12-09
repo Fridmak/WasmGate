@@ -1,4 +1,4 @@
-# CI: format/vet/lint, Go tests, Rust guest builds, and .NET tests.
+# CI: format/vet/lint, Go tests, Rust and TinyGo guest builds, and .NET tests.
 #
 # Go jobs:
 #   lint — fails on any unformatted file (gofmt), go vet, go.mod/go.sum drift
@@ -164,6 +164,29 @@ jobs:
             exit 1
           fi
           echo "all committed guests match the fresh build"
+
+  tinygo-guests:
+    name: Go guest (TinyGo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The committed Go artifact is not required to be byte-reproducible:
+      # different hosts produce different wasm. Build it here and prove the
+      # policy through the language-independent fixtures instead.
+      - uses: acifani/setup-tinygo@v3
+        with:
+          tinygo-version: "0.45.0"
+
+      - name: Build and test the Go guest
+        run: |
+          (cd plugins/go/examples/ipguard && tinygo build -o /tmp/ipguard.wasm -target=wasm-unknown -gc=leaking -no-debug .)
+          go run ./cmd/wasmgate plugin test --wasm /tmp/ipguard.wasm --fixtures plugins/conformance/ipguard
 
   dotnet:
     name: .NET (build + format + tests)
