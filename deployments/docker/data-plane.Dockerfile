@@ -8,7 +8,8 @@ FROM golang:1.27-alpine AS build
 WORKDIR /src
 
 COPY go.mod go.sum ./
-COPY plugins ./plugins
+COPY plugins/go ./plugins/go
+COPY plugins/rust/template ./plugins/rust/template
 RUN go mod download
 
 COPY cmd ./cmd
