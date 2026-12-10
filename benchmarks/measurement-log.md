@@ -376,3 +376,45 @@ HEAD `bc9c07f`. Raw: `p4-micro.txt`.
   not a gate.
 - Only cost rows were measured. `BenchmarkThroughput/*`, `BenchmarkHeadersBody/*`,
   `BenchmarkOnEventNoop` and `BenchmarkReadSizes` still need their own session.
+
+## Second acceptance session (2026-12-10): tuned controls
+
+A second session on the same stand type separated the plugin cost and added
+comparable-buffer controls for the known proxies. Raw output and the full table:
+[`benchmarks/yandex-2026-12-10-main/summary.md`](yandex-2026-12-10-main/summary.md).
+
+- A/A complete: 10 interleaved rounds, both sides HEAD `efb48f6`, 27 rows.
+- A/B against `origin/main` was not completed. The VM ran out of memory
+  (`fwupd`), hung for about nine hours, and the in-VM shutdown timer did not
+  fire. The partial files are kept for the record and are not used. The
+  regression verdict stays with the first session: its baseline `2ff37ac`
+  differs from `origin/main` only in `go.mod`/toolchain and non-data-plane
+  files.
+- The A/A ratio in this session is 0.98-1.05 per row, and 0.99-1.01 on the
+  WasmGate rows.
+
+| row | 64 KiB | 1 MiB | RTT | A/A ratio |
+|---|---:|---:|---:|---:|
+| `direct` | 2007 MB/s | 1962 MB/s | 10.8 µs | 0.999 |
+| `wasmgate_l4` | 1497 | 1467 | 21.9 µs | 1.000 |
+| `wasmgate_ratelimit` | 1483 | 1463 | 21.9 µs | 0.998 |
+| `wasmgate_plugin` | 1491 | 1473 | 21.9 µs | 0.998 |
+| `wasmgate_full` | 1502 | 1448 | 21.9 µs | 0.995 |
+| `nginx_stream` | 740 | 755 | 59.8 µs | 1.024 |
+| `nginx_stream_128k` | 1076 | 1044 | 58.9 µs | 1.008 |
+| `haproxy_tcp` | 663 | 720 | 63.2 µs | 1.054 |
+| `haproxy_tcp_128k` | 1100 | 1074 | 62.8 µs | 1.005 |
+
+Findings:
+
+- The rate limiter and the lifecycle plugin are inside the A/A band on bulk
+  traffic: `wasmgate_plugin` 1491, `wasmgate_full` 1502 and
+  `wasmgate_ratelimit` 1483 against `wasmgate_l4` 1497 MB/s at 64 KiB. The hook
+  runs once per connection, so a long-lived relay cannot see it.
+- With comparable buffers the throughput gap to the known proxies is 1.36-1.41x,
+  not the 2.0-2.3x of the stock configuration. The latency gap stays at
+  2.7-2.9x, because a one-byte round trip does not depend on the buffer size.
+- The absolute level is about 25% lower than the first session (different
+  physical host); only ratios within a session are used.
+
+Both sessions together cost about 23 RUB against the 50 RUB limit.

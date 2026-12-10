@@ -77,6 +77,11 @@ and **2.32×** the HAProxy TCP throughput at 64 KiB, and 2.05× / 2.14× at
 Relative to no proxy at all, WasmGate pays 19–22% of bulk throughput and
 9.3 µs of added RTT.
 
+Both known proxies run here with their packaged configuration: a 16 KiB stream
+buffer and one HAProxy thread. A follow-up session with 128 KiB buffers shows
+that the throughput gap shrinks to 1.36–1.41× while the latency gap stays at
+2.7–2.9×; see [`../yandex-2026-12-10-main/summary.md`](../yandex-2026-12-10-main/summary.md).
+
 ## A/A noise band
 
 Both sides are the same tree, 10 interleaved rounds. `median ratio` is

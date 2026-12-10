@@ -132,6 +132,31 @@ At 64 KiB WasmGate L4 carries 2.13× the nginx stream throughput and 2.32× the
 HAProxy TCP throughput; at 1 MiB the ratios are 2.05× and 2.14×. Its 1-byte RTT
 is 2.7× lower than nginx and 2.8× lower than HAProxy. Against no proxy, the
 splice path costs 19–22% of bulk throughput and adds 9.3 µs per round trip.
+Both known proxies run here with their packaged configuration: a 16 KiB stream
+buffer and, for HAProxy, one thread.
+
+### Comparable buffers
+
+A second session on the same stand added 128 KiB controls for the same proxies
+(HAProxy also with `nbthread 2`) and split the rate limiter and the plugin out
+of the full row. Medians of ten A/A rounds on one host:
+
+| Metric | WasmGate L4 | nginx stream 128 KiB | HAProxy TCP 128 KiB |
+|---|---:|---:|---:|
+| Throughput 64 KiB | **1497 MB/s** | 1076 MB/s | 1100 MB/s |
+| Throughput 1 MiB | **1467 MB/s** | 1044 MB/s | 1074 MB/s |
+| Relay latency (1B RTT) | **21.9 µs** | 58.9 µs | 62.8 µs |
+
+With comparable buffers the throughput advantage is **1.36–1.41×**, not 2×;
+the latency advantage stays at **2.7–2.9×**, because a one-byte round trip does
+not depend on the buffer size. The rate limiter and the ABI v4 lifecycle plugin
+are inside the A/A band (`wasmgate_ratelimit` 1483, `wasmgate_plugin` 1491,
+`wasmgate_full` 1502 against `wasmgate_l4` 1497 MB/s at 64 KiB): the hook runs
+once per connection, so a long-lived relay cannot see it.
+
+The absolute level of that session is about 25% lower than the table above
+(a different physical host); only the ratios within a session are used. Raw
+output: [`benchmarks/yandex-2026-12-10-main/summary.md`](../../benchmarks/yandex-2026-12-10-main/summary.md).
 
 Baseline `2ff37ac` vs HEAD moved every row inside the A/A band. The largest
 difference is WasmGate full at 64 KiB (+10.5%), at the edge of a ±9% band; the
