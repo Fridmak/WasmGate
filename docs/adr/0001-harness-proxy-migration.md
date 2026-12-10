@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-08
-- Related: `docs/plans/harness-proxy-migration.md` (working plan, local only)
+- Related: `local/harness-proxy-migration.md` (working plan, not shipped)
 
 ## Context
 

@@ -1,7 +1,8 @@
 # Measurement log
 
-Per-phase measurement record for the harness/proxy migration
-(`docs/plans/harness-proxy-migration.md`). The protocol is section 8: baseline
+Per-phase measurement record for the harness/proxy migration. The protocol is
+the working plan's section 8, kept locally as
+`local/harness-proxy-migration.md`: baseline
 and candidate are measured interleaved in one session on one stand (8.2), every
 row carries a measured A/A noise band (8.3), and the L4 regression rule (8.4)
 is judged against that band, not against a fixed percentage.

@@ -1,7 +1,8 @@
 # Yandex Cloud head-to-head run, 2026-12-10
 
-First measurement on the acceptance stand of
-`docs/plans/harness-proxy-migration.md` section 8.1: a dedicated preemptible VM,
+First measurement on the acceptance stand required by the migration plan
+(section 8.1, kept locally as `local/harness-proxy-migration.md`): a dedicated
+preemptible VM,
 the same echo backend and the same benchmark binary for every target, with
 nginx stream and HAProxy TCP as known-proxy controls.
 
