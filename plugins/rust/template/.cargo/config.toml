@@ -1,0 +1,5 @@
+# Keep the wasm stack small: the host caps an instance at 17 pages (1.06 MiB)
+# by default. Cargo reads this file from the project directory, not from the
+# workspace root.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=16384"]

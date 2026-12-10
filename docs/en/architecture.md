@@ -52,7 +52,9 @@ a test with zero dropped connections.
 | `internal/proxy/server` | listener binding, accept loops, reload, probes and shutdown |
 | `internal/proxy/backend` | pools, balancing, upstream health and circuit breakers |
 | `internal/proxy/relay` | bidirectional relay, half-close, idle watchdog and splice path |
-| `internal/proxy/httpinspect` | HTTP/1 headers, framing, body policy and mutation |
+| `internal/proxy/framer` | HTTP/1 body framing decisions and bounded units |
+| `internal/proxy/session` | HTTP/1 head and body inspection over one connection |
+| `internal/proxy/httpinspect` | bounded HTTP/1 request-head collection before the dial |
 | `internal/plugin/abi4/engine` | ABI v4 runtime, instance lifecycle, dispatch and hooks |
 | `internal/plugin/abi4/envelope` | ABI v4 IN envelope and HTTP header indexing |
 | `internal/plugin/abi4/output` | ABI v4 OUT envelope |

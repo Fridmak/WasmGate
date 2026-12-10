@@ -1,6 +1,7 @@
 package conn
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,16 +10,20 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
 	"net"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"wasmgate/internal/config"
+	"wasmgate/internal/config/configtest"
+	"wasmgate/internal/observe"
 	"wasmgate/internal/proxy/backend"
 	pruntime "wasmgate/internal/proxy/runtime"
 )
@@ -44,13 +49,42 @@ type peerConn struct {
 
 func (c peerConn) RemoteAddr() net.Addr { return c.remote }
 
+// recordingConn tees the bytes the handler writes to the client, so a test can
+// inspect the plaintext ServerHello the server produced.
+type recordingConn struct {
+	peerConn
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (c *recordingConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	if len(c.buf) < 4096 {
+		c.buf = append(c.buf, p...)
+	}
+	c.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+func (c *recordingConn) captured() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]byte(nil), c.buf...)
+}
+
 func testConfig(mutate func(*config.ListenerConfig)) *config.Config {
 	lc := config.ListenerConfig{Name: "edge", Addr: "127.0.0.1:0", UpstreamPool: "web", DialTimeout: 2 * time.Second}
 	if mutate != nil {
 		mutate(&lc)
 	}
-	return &config.Config{Version: 1, Listeners: []config.ListenerConfig{lc}, Pools: map[string]config.PoolConfig{"web": {Servers: []string{"127.0.0.1:1"}}}}
+	return configtest.Apply(&config.Config{Version: 1, Listeners: []config.ListenerConfig{lc}, Pools: map[string]config.PoolConfig{"web": {Servers: []string{"127.0.0.1:1"}}}})
 }
+
+// handlerLivenessTimeout bounds how long the test waits for Handle to return.
+// It is a liveness check, not a latency assertion: a loaded machine (parallel
+// builds, race runs) can delay the goroutine well past one second without any
+// handler defect, and a tight bound turns that delay into a false failure.
+const handlerLivenessTimeout = 10 * time.Second
 
 func handleAndObserveClose(t *testing.T, h *Handler, listener string) {
 	t.Helper()
@@ -63,7 +97,7 @@ func handleAndObserveClose(t *testing.T, h *Handler, listener string) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(handlerLivenessTimeout):
 		t.Fatal("handler did not return")
 	}
 }
@@ -252,6 +286,65 @@ func TestHandlerOnCloseRunsAfterDialFailure(t *testing.T) {
 	handleAndObserveClose(t, New(slog.Default(), rt, nil), "edge")
 }
 
+// TestHandlerOnCloseExactlyOnce covers the I1.7 pairing rule at the handler
+// level: every accepted connection reaches on_close once, and an exhausted
+// per-connection budget does not suppress it.
+func TestHandlerOnCloseExactlyOnce(t *testing.T) {
+	m := observe.NewMetrics()
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.Plugin = config.PluginConfig{Wasm: connV4Lifecycle(0), Timeout: time.Second, HookBudgetPerConn: time.Nanosecond}
+	})
+	handleAndObserveClose(t, New(slog.Default(), pruntime.New(cfg), m), "edge")
+	s := m.Snapshot()
+	if s.PluginAcceptAllow != 1 {
+		t.Fatalf("on_accept calls = %d, want 1", s.PluginAcceptAllow)
+	}
+	if s.PluginCloseOK != 1 {
+		t.Fatalf("on_close calls = %d, want exactly 1", s.PluginCloseOK)
+	}
+}
+
+// TestHandlerMaxConnLifetimeClosesRelay covers I1.4/A9: the lifetime deadline
+// cancels the relay context, which closes both sockets through the same path
+// as shutdown. Completion is observed on a channel; no sleep decides the test.
+func TestHandlerMaxConnLifetimeClosesRelay(t *testing.T) {
+	backend := startConnEcho(t)
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.MaxConnLifetime = 50 * time.Millisecond
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backend}}
+	m := observe.NewMetrics()
+	h := New(slog.Default(), pruntime.New(cfg), m)
+
+	handlerSide, clientSide := net.Pipe()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		h.Handle(context.Background(), "edge", peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.50"), Port: 5050}})
+		close(done)
+	}()
+	if _, err := clientSide.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 1)
+	if _, err := io.ReadFull(clientSide, got); err != nil {
+		t.Fatalf("relay did not start: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not close at max_conn_lifetime")
+	}
+	elapsed := time.Since(start)
+	if elapsed < 50*time.Millisecond {
+		t.Fatalf("connection closed after %s, before the lifetime", elapsed)
+	}
+	if got := m.Snapshot().ConnectionsLifetimeClosed; got != 1 {
+		t.Fatalf("lifetime close counter = %d, want 1", got)
+	}
+	_ = clientSide.Close()
+}
+
 func TestHandlerRejectsPluginVerdictsBeforeDial(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode string
@@ -260,6 +353,7 @@ func TestHandlerRejectsPluginVerdictsBeforeDial(t *testing.T) {
 		{name: "once", mode: config.DataModeOnce, payload: []byte("x")},
 		{name: "stream", mode: config.DataModeStream, payload: []byte("x")},
 		{name: "headers", mode: config.DataModeHeaders, payload: []byte("GET / HTTP/1.1\r\nHost: test\r\n\r\n")},
+		{name: "http", mode: config.DataModeHTTP, payload: []byte("GET / HTTP/1.1\r\nHost: test\r\n\r\n")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(func(lc *config.ListenerConfig) {
@@ -281,7 +375,7 @@ func invokeHandlerPayload(t *testing.T, h *Handler, payload []byte) {
 	go func() { _, _ = clientSide.Write(payload) }()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(handlerLivenessTimeout):
 		t.Fatal("handler did not reject the plugin verdict")
 	}
 	_ = clientSide.Close()
@@ -363,6 +457,138 @@ func TestHandlerHTTPBodyExchange(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("HTTP handler did not finish")
+	}
+}
+
+func TestHandlerHTTPKeepAlive(t *testing.T) {
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backendLn.Close()
+	req1 := "GET /one HTTP/1.1\r\nHost: test\r\n\r\n"
+	req2 := "GET /two HTTP/1.1\r\nHost: test\r\n\r\n"
+	resp1 := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	resp2 := "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\ntwo"
+	backendDone := make(chan struct{})
+	go func() {
+		defer close(backendDone)
+		c, err := backendLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, len(req1))
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		if _, err := io.WriteString(c, resp1); err != nil {
+			return
+		}
+		buf = make([]byte, len(req2))
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, resp2)
+	}()
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.Plugin = config.PluginConfig{
+			Wasm: connV4Verdict(0), DataMode: config.DataModeHTTP, HeadPolicy: config.HeadPolicyEach,
+			Timeout: time.Second, MaxHeaderBytes: 4096, InspectTimeout: time.Second,
+		}
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backendLn.Addr().String()}}
+	h := New(slog.Default(), pruntime.New(cfg), nil)
+	handlerSide, clientSide := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), "edge", peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.34"), Port: 3337}})
+		close(done)
+	}()
+	_ = clientSide.SetDeadline(time.Now().Add(5 * time.Second))
+	read := func(want string) {
+		t.Helper()
+		buf := make([]byte, len(want))
+		if _, err := io.ReadFull(clientSide, buf); err != nil {
+			t.Fatalf("response read: %v", err)
+		}
+		if string(buf) != want {
+			t.Fatalf("response = %q, want %q", buf, want)
+		}
+	}
+	if _, err := io.WriteString(clientSide, req1); err != nil {
+		t.Fatal(err)
+	}
+	read(resp1)
+	if _, err := io.WriteString(clientSide, req2); err != nil {
+		t.Fatal(err)
+	}
+	read(resp2)
+	_ = clientSide.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTP keep-alive handler did not finish")
+	}
+	select {
+	case <-backendDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("backend did not receive both requests")
+	}
+}
+
+func TestHandlerHTTPHeadFirstWithoutBodyUsesRelay(t *testing.T) {
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backendLn.Close()
+	req := "GET /one HTTP/1.1\r\nHost: test\r\n\r\n"
+	go func() {
+		c, err := backendLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, len(req))
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		// Two responses after one request prove the connection was handed to
+		// the opaque relay, not to a one-exchange session.
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	}()
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.Plugin = config.PluginConfig{
+			Wasm: connV4Verdict(0), DataMode: config.DataModeHTTP,
+			Timeout: time.Second, MaxHeaderBytes: 4096, InspectTimeout: time.Second,
+		}
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backendLn.Addr().String()}}
+	h := New(slog.Default(), pruntime.New(cfg), nil)
+	handlerSide, clientSide := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), "edge", peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.35"), Port: 3338}})
+		close(done)
+	}()
+	_ = clientSide.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(clientSide, req); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(clientSide)
+	if err != nil {
+		t.Fatalf("response read: %v", err)
+	}
+	if want := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"; string(raw) != want {
+		t.Fatalf("relayed bytes = %q, want %q", raw, want)
+	}
+	_ = clientSide.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish")
 	}
 }
 
@@ -516,4 +742,214 @@ func connV4Lifecycle(accept byte) []byte {
 	out = append(out, connV4Section(0x03, funcs)...)
 	out = append(out, connV4Section(0x07, exports)...)
 	return append(out, connV4Section(0x0a, code)...)
+}
+
+func TestHandlerALPNNegotiatesH2AndRelaysPreface(t *testing.T) {
+	certPEM, keyPEM := connTestCertificate(t)
+	backend := startConnEcho(t)
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.TLS = config.TLSConfig{
+			CertPEM: certPEM, KeyPEM: keyPEM, HandshakeTimeout: time.Second,
+			ALPN: []string{config.ALPNH2, config.ALPNHTTP1},
+		}
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backend}}
+	h := New(slog.Default(), pruntime.New(cfg), nil)
+
+	handlerSide, clientSide := net.Pipe()
+	rec := &recordingConn{peerConn: peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.50"), Port: 4050}}}
+	t.Cleanup(func() { _ = clientSide.Close() })
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), "edge", rec)
+		close(done)
+	}()
+	client := tls.Client(clientSide, &tls.Config{ // #nosec G402 -- test certificate
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+		MaxVersion:         tls.VersionTLS12, // TLS 1.2 keeps ALPN in the plaintext ServerHello
+		NextProtos:         []string{config.ALPNH2, config.ALPNHTTP1},
+	})
+	if err := client.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.ConnectionState().NegotiatedProtocol; got != config.ALPNH2 {
+		t.Fatalf("negotiated protocol = %q, want h2", got)
+	}
+	exts, err := serverHelloExtensions(rec.captured())
+	if err != nil {
+		t.Fatalf("parse ServerHello: %v", err)
+	}
+	if !exts[0x0010] {
+		t.Fatal("ServerHello carries no ALPN extension although tls.alpn is configured")
+	}
+
+	// The h2 connection preface plus an empty SETTINGS frame must be relayed
+	// byte for byte: the listener does not parse HTTP/2.
+	preface := append([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), []byte{0, 0, 0, 4, 0, 0, 0, 0, 0}...)
+	_ = clientSide.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.Write(preface); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(preface))
+	if _, err := io.ReadFull(client, got); err != nil {
+		t.Fatalf("preface relay: %v", err)
+	}
+	if !bytes.Equal(got, preface) {
+		t.Fatalf("relayed preface = %q, want %q", got, preface)
+	}
+	_ = client.Close()
+	select {
+	case <-done:
+	case <-time.After(handlerLivenessTimeout):
+		t.Fatal("handler did not finish")
+	}
+}
+
+func TestHandlerWithoutALPNAdvertisesNone(t *testing.T) {
+	certPEM, keyPEM := connTestCertificate(t)
+	backend := startConnEcho(t)
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.TLS = config.TLSConfig{CertPEM: certPEM, KeyPEM: keyPEM, HandshakeTimeout: time.Second}
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backend}}
+	h := New(slog.Default(), pruntime.New(cfg), nil)
+
+	handlerSide, clientSide := net.Pipe()
+	rec := &recordingConn{peerConn: peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.51"), Port: 4051}}}
+	t.Cleanup(func() { _ = clientSide.Close() })
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), "edge", rec)
+		close(done)
+	}()
+	client := tls.Client(clientSide, &tls.Config{ // #nosec G402 -- test certificate
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+		MaxVersion:         tls.VersionTLS12, // TLS 1.2 keeps ALPN in the plaintext ServerHello
+		NextProtos:         []string{config.ALPNH2},
+	})
+	if err := client.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.ConnectionState().NegotiatedProtocol; got != "" {
+		t.Fatalf("negotiated protocol = %q, want empty", got)
+	}
+	exts, err := serverHelloExtensions(rec.captured())
+	if err != nil {
+		t.Fatalf("parse ServerHello: %v", err)
+	}
+	if exts[0x0010] {
+		t.Fatal("ServerHello advertises an ALPN extension although tls.alpn is unset")
+	}
+	_ = client.Close()
+	select {
+	case <-done:
+	case <-time.After(handlerLivenessTimeout):
+		t.Fatal("handler did not finish")
+	}
+}
+
+// TestHandlerClosesH2OnHTTPInspectionListener covers the defence-in-depth
+// branch: a snapshot built without validation (h2 plus data_mode headers) must
+// close the connection after the handshake instead of feeding an h2 stream to
+// the HTTP/1 parser.
+func TestHandlerClosesH2OnHTTPInspectionListener(t *testing.T) {
+	certPEM, keyPEM := connTestCertificate(t)
+	backend := startConnEcho(t)
+	cfg := testConfig(func(lc *config.ListenerConfig) {
+		lc.TLS = config.TLSConfig{
+			CertPEM: certPEM, KeyPEM: keyPEM, HandshakeTimeout: time.Second,
+			ALPN: []string{config.ALPNH2, config.ALPNHTTP1},
+		}
+		lc.Plugin = config.PluginConfig{
+			Wasm: connV4Verdict(0), DataMode: config.DataModeHeaders,
+			Timeout: time.Second, MaxHeaderBytes: 4096, InspectTimeout: time.Second,
+		}
+	})
+	cfg.Pools["web"] = config.PoolConfig{Servers: []string{backend}}
+	h := New(slog.Default(), pruntime.New(cfg), nil)
+
+	handlerSide, clientSide := net.Pipe()
+	t.Cleanup(func() { _ = clientSide.Close() })
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), "edge", peerConn{Conn: handlerSide, remote: &net.TCPAddr{IP: net.ParseIP("192.0.2.52"), Port: 4052}})
+		close(done)
+	}()
+	client := tls.Client(clientSide, &tls.Config{ // #nosec G402 -- test certificate
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{config.ALPNH2, config.ALPNHTTP1},
+	})
+	if err := client.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.ConnectionState().NegotiatedProtocol; got != config.ALPNH2 {
+		t.Fatalf("negotiated protocol = %q, want h2", got)
+	}
+	// Read the server's close_notify first: on net.Pipe the handler's Close
+	// blocks until the client consumes it.
+	_ = clientSide.SetReadDeadline(time.Now().Add(handlerLivenessTimeout))
+	buf := make([]byte, 1)
+	if n, err := client.Read(buf); n != 0 || err == nil {
+		t.Fatalf("read after close = (%d, %v), want an immediate close", n, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(handlerLivenessTimeout):
+		t.Fatal("handler did not close the h2 connection")
+	}
+	_ = client.Close()
+}
+
+// serverHelloExtensions returns the extension types of the first ServerHello
+// record in raw, the bytes the TLS server wrote. It exists to prove a negative:
+// the ALPN extension (16) is absent when tls.alpn is unset.
+func serverHelloExtensions(raw []byte) (map[uint16]bool, error) {
+	if len(raw) < 5 || raw[0] != 22 {
+		return nil, errors.New("not a TLS handshake record")
+	}
+	recordLen := int(raw[3])<<8 | int(raw[4])
+	if len(raw) < 5+recordLen {
+		return nil, errors.New("truncated handshake record")
+	}
+	hs := raw[5 : 5+recordLen]
+	if len(hs) < 4 || hs[0] != 2 {
+		return nil, errors.New("not a ServerHello")
+	}
+	bodyLen := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
+	if len(hs) < 4+bodyLen {
+		return nil, errors.New("truncated ServerHello")
+	}
+	body := hs[4 : 4+bodyLen]
+	i := 2 + 32 // legacy_version, random
+	if len(body) < i+1 {
+		return nil, errors.New("truncated ServerHello body")
+	}
+	i += 1 + int(body[i]) // session_id
+	i += 2 + 1            // cipher_suite, compression_method
+	if len(body) < i+2 {
+		return nil, errors.New("missing extension block")
+	}
+	extLen := int(body[i])<<8 | int(body[i+1])
+	i += 2
+	if len(body) < i+extLen {
+		return nil, errors.New("truncated extension block")
+	}
+	ext := body[i : i+extLen]
+	out := make(map[uint16]bool)
+	for len(ext) > 0 {
+		if len(ext) < 4 {
+			return nil, errors.New("truncated extension header")
+		}
+		typ := uint16(ext[0])<<8 | uint16(ext[1])
+		l := int(ext[2])<<8 | int(ext[3])
+		if len(ext) < 4+l {
+			return nil, errors.New("truncated extension body")
+		}
+		out[typ] = true
+		ext = ext[4+l:]
+	}
+	return out, nil
 }

@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -193,6 +194,73 @@ func TestListenerValidateRejectsBadAddr(t *testing.T) {
 	}
 }
 
+// TestListenerValidateRequiresHookBudget covers invariant I1.5: every
+// listener with a plugin needs a positive hook_budget_per_conn, in every data
+// mode and for L4-only lifecycle listeners. There is no default.
+func TestListenerValidateRequiresHookBudget(t *testing.T) {
+	for _, mode := range []string{"", config.DataModeOnce, config.DataModeHeaders, config.DataModeStream} {
+		l := config.ListenerConfig{
+			Name:         "edge",
+			Addr:         "127.0.0.1:0",
+			UpstreamPool: "web",
+			Plugin:       config.PluginConfig{Wasm: []byte{0}, DataMode: mode, Timeout: time.Second},
+		}
+		if err := l.Validate(); err == nil {
+			t.Fatalf("mode %q: plugin listener without hook_budget_per_conn was accepted", mode)
+		}
+
+		l.Plugin.HookBudgetPerConn = time.Minute
+		if err := l.Validate(); err != nil {
+			t.Fatalf("mode %q: valid plugin listener rejected: %v", mode, err)
+		}
+	}
+}
+
+func TestListenerValidateRejectsNegativeLifetimeAndBudgets(t *testing.T) {
+	valid := config.ListenerConfig{
+		Name:         "edge",
+		Addr:         "127.0.0.1:0",
+		UpstreamPool: "web",
+		Plugin:       config.PluginConfig{Wasm: []byte{0}, HookBudgetPerConn: time.Minute},
+	}
+	negLifetime := valid
+	negLifetime.MaxConnLifetime = -time.Second
+	negConnBudget := valid
+	negConnBudget.Plugin.HookBudgetPerConn = -time.Second
+	negSecondBudget := valid
+	negSecondBudget.Plugin.HookBudgetPerSecond = -time.Second
+
+	cases := map[string]config.ListenerConfig{
+		"negative lifetime":      negLifetime,
+		"negative conn budget":   negConnBudget,
+		"negative second budget": negSecondBudget,
+	}
+	for name, l := range cases {
+		if err := l.Validate(); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+	}
+}
+
+func TestAcceptRateValidate(t *testing.T) {
+	if err := (config.AcceptRate{}).Validate(); err != nil {
+		t.Fatalf("zero accept_rate rejected: %v", err)
+	}
+	if err := (config.AcceptRate{PerSecond: 10, Burst: 20}).Validate(); err != nil {
+		t.Fatalf("valid accept_rate rejected: %v", err)
+	}
+	for name, a := range map[string]config.AcceptRate{
+		"negative rate":  {PerSecond: -1, Burst: 1},
+		"negative burst": {PerSecond: 1, Burst: -1},
+		"missing burst":  {PerSecond: 10},
+		"missing rate":   {Burst: 10},
+	} {
+		if err := a.Validate(); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+	}
+}
+
 func TestListenerValidateDefaultsRateWindow(t *testing.T) {
 	l := config.ListenerConfig{
 		Name:         "edge",
@@ -205,5 +273,83 @@ func TestListenerValidateDefaultsRateWindow(t *testing.T) {
 	}
 	if l.RateLimit.Window != time.Second {
 		t.Fatalf("rate_limit.window = %s, want 1s", l.RateLimit.Window)
+	}
+}
+
+func TestLoadDecodesTLSALPN(t *testing.T) {
+	path := write(t, `
+version: 1
+listeners:
+  - name: edge
+    addr: "127.0.0.1:0"
+    upstream_pool: web
+    tls:
+      cert_file: cert.pem
+      key_file: key.pem
+      alpn: [h2, http/1.1]
+pools:
+  web:
+    servers: ["127.0.0.1:9000"]
+`)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got, want := cfg.Listeners[0].TLS.ALPN, []string{config.ALPNH2, config.ALPNHTTP1}; !slices.Equal(got, want) {
+		t.Fatalf("tls.alpn = %v, want %v", got, want)
+	}
+}
+
+// TestListenerValidateALPN covers the tls.alpn rules: known values only, no
+// duplicates, and no h2 where HTTP/1 inspection runs.
+func TestListenerValidateALPN(t *testing.T) {
+	plugin := func(mode string) config.PluginConfig {
+		return config.PluginConfig{
+			Wasm:              []byte{0},
+			DataMode:          mode,
+			Timeout:           time.Second,
+			HookBudgetPerConn: time.Minute,
+		}
+	}
+	listener := func(alpn []string, mode string) config.ListenerConfig {
+		l := config.ListenerConfig{
+			Name:         "edge",
+			Addr:         "127.0.0.1:0",
+			UpstreamPool: "web",
+			TLS:          config.TLSConfig{CertPEM: []byte("cert"), KeyPEM: []byte("key"), ALPN: alpn},
+		}
+		if mode != "" {
+			l.Plugin = plugin(mode)
+		}
+		return l
+	}
+
+	accepted := map[string]config.ListenerConfig{
+		"no alpn":               listener(nil, ""),
+		"h2 without inspection": listener([]string{config.ALPNH2}, ""),
+		"h2 with once":          listener([]string{config.ALPNH2}, config.DataModeOnce),
+		"h2 with stream":        listener([]string{config.ALPNH2}, config.DataModeStream),
+		"preference order":      listener([]string{config.ALPNH2, config.ALPNHTTP1}, config.DataModeOnce),
+		"http/1.1 with headers": listener([]string{config.ALPNHTTP1}, config.DataModeHeaders),
+		"http/1.1 with http":    listener([]string{config.ALPNHTTP1}, config.DataModeHTTP),
+	}
+	for name, l := range accepted {
+		if err := l.Validate(); err != nil {
+			t.Errorf("%s: valid listener rejected: %v", name, err)
+		}
+	}
+
+	rejected := map[string]config.ListenerConfig{
+		"unknown value":         listener([]string{"spdy/3"}, ""),
+		"duplicate h2":          listener([]string{config.ALPNH2, config.ALPNH2}, ""),
+		"duplicate http/1.1":    listener([]string{config.ALPNHTTP1, config.ALPNHTTP1}, ""),
+		"h2 with headers":       listener([]string{config.ALPNH2}, config.DataModeHeaders),
+		"h2 with http":          listener([]string{config.ALPNH2}, config.DataModeHTTP),
+		"h2 mixed with headers": listener([]string{config.ALPNHTTP1, config.ALPNH2}, config.DataModeHeaders),
+	}
+	for name, l := range rejected {
+		if err := l.Validate(); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
 	}
 }

@@ -28,7 +28,7 @@ func TestReferenceGuests(t *testing.T) {
 		{"stream_guard", InspectOpaqueStream, 0, "hello", VerdictAllow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join("..", "..", "..", "..", "plugins", "examples", tc.name, tc.name+".wasm")
+			path := filepath.Join("..", "..", "..", "..", "plugins", "rust", "examples", tc.name, tc.name+".wasm")
 			e, err := LoadFile(ctx, path, Options{Plan: tc.plan, RoutePools: tc.routes})
 			if err != nil {
 				t.Fatal(err)
@@ -37,10 +37,10 @@ func TestReferenceGuests(t *testing.T) {
 			var v Verdict
 			switch {
 			case tc.plan.HasLifecycle():
-				if v, err = e.OnAccept(ctx, net.IPv4(127, 0, 0, 99), 1234); err != nil || v != VerdictDeny {
+				if v, _, err = e.OnAccept(ctx, net.IPv4(127, 0, 0, 99), 1234); err != nil || v != VerdictDeny {
 					t.Fatalf("example lifecycle deny = %d, %v", v, err)
 				}
-				v, err = e.OnAccept(ctx, net.IPv4(127, 0, 0, 1), 1234)
+				v, _, err = e.OnAccept(ctx, net.IPv4(127, 0, 0, 1), 1234)
 			case tc.plan.Has(PhaseRequestHeaders):
 				v, err = e.OnRequestHeaders(ctx, 1, []byte(tc.payload))
 			default:

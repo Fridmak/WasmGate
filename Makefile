@@ -4,7 +4,7 @@ PROTO  := control-plane/src/WasmGate.Control.Api/Protos/agent_control.proto
 PROTO_INC := control-plane/src/WasmGate.Control.Api/Protos
 VERSION ?= dev
 
-.PHONY: build run test race bench tidy lint clean proto
+.PHONY: build run test race bench tidy lint fmt-check check proto clean
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o $(BINARY) $(PKG)
@@ -32,8 +32,15 @@ bench:
 tidy:
 	go mod tidy
 
+fmt-check:
+	@test -z "$$(gofmt -l .)"
+
 lint:
 	golangci-lint run
+
+check: fmt-check
+	go vet ./...
+	go test -count=1 ./...
 
 clean:
 	go clean

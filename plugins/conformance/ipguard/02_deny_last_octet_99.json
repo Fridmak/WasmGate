@@ -1,0 +1,11 @@
+{
+  "name": "ipguard-deny-last-octet-99",
+  "phase": "lifecycle",
+  "conn": {
+    "remote_ip": "127.0.0.99",
+    "remote_port": 1234
+  },
+  "expect": {
+    "verdict": "deny"
+  }
+}

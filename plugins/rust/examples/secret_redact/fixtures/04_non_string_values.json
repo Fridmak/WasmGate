@@ -1,0 +1,10 @@
+{
+  "name": "non-string-values",
+  "phase": "request_body",
+  "spans": true,
+  "block": "eyJwYXNzd29yZCI6IiIsInRva2VuIjo0Miwic2VjcmV0IjoieCJ9",
+  "expect": {
+    "verdict": "allow",
+    "spans": [{"start": 36, "end": 37}]
+  }
+}

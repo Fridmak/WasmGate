@@ -1,0 +1,82 @@
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy/redact
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkApplySpans/wire=4KiB-2         	 1582594	       639.1 ns/op	6408.66 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1883998	       624.0 ns/op	6564.18 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 2207139	       610.5 ns/op	6708.72 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1881163	       636.7 ns/op	6433.60 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1894828	       642.3 ns/op	6377.08 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1867129	       643.2 ns/op	6367.74 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1882868	       633.4 ns/op	6466.41 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1878554	       636.5 ns/op	6435.43 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1873062	       636.0 ns/op	6440.53 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=4KiB-2         	 1873852	       639.4 ns/op	6406.05 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1883568	       636.1 ns/op	103027.60 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1877485	       638.5 ns/op	102640.07 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1895463	       639.4 ns/op	102500.85 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1890381	       637.7 ns/op	102771.66 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1879900	       640.6 ns/op	102298.69 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1844456	       640.1 ns/op	102380.62 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1862474	       641.7 ns/op	102123.09 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1850587	       630.7 ns/op	103903.15 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 2113438	       647.4 ns/op	101223.11 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplySpans/wire=64KiB-2        	 1867935	       640.3 ns/op	102345.18 MB/s	       0 B/op	       0 allocs/op
+BenchmarkApplyHeaderOps-2               	   91378	     12844 ns/op	 318.91 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   93348	     12743 ns/op	 321.44 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   91843	     12869 ns/op	 318.29 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   92622	     12802 ns/op	 319.95 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   91459	     12801 ns/op	 319.98 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   93771	     12629 ns/op	 324.33 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   92464	     12741 ns/op	 321.49 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   93016	     12773 ns/op	 320.68 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   93602	     12720 ns/op	 322.02 MB/s	    3136 B/op	       2 allocs/op
+BenchmarkApplyHeaderOps-2               	   91346	     12897 ns/op	 317.59 MB/s	    3136 B/op	       2 allocs/op
+PASS
+ok  	wasmgate/internal/proxy/redact	50.128s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy/session
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2093780	       569.9 ns/op	7187.30 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2088643	       585.0 ns/op	7001.48 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2055554	       578.7 ns/op	7078.10 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2061411	       594.5 ns/op	6890.18 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2046229	       588.2 ns/op	6963.67 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2031878	       582.8 ns/op	7028.21 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2027828	       523.9 ns/op	7817.99 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2385790	       487.6 ns/op	8400.14 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2469243	       483.4 ns/op	8473.39 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=0-2         	 2484644	       493.0 ns/op	8308.54 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 1991433	       603.9 ns/op	6782.66 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2005743	       596.2 ns/op	6870.12 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2025634	       596.5 ns/op	6866.34 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2011356	       591.7 ns/op	6922.07 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2039962	       593.7 ns/op	6899.12 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2019984	       595.9 ns/op	6874.11 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2014862	       590.5 ns/op	6936.63 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2031915	       596.9 ns/op	6862.00 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2039323	       600.3 ns/op	6823.15 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=4KiB/hold=32-2        	 2004963	       599.3 ns/op	6835.21 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  229999	      5142 ns/op	12744.31 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  225206	      5136 ns/op	12760.63 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  225700	      5130 ns/op	12774.01 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  223108	      5113 ns/op	12818.41 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  226213	      5128 ns/op	12781.22 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  224248	      5135 ns/op	12762.61 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  232053	      5031 ns/op	13027.15 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  232467	      5026 ns/op	13040.17 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  230848	      4598 ns/op	14252.34 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=0-2        	  269913	      4916 ns/op	13332.17 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  195098	      6194 ns/op	10580.41 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  181579	      6144 ns/op	10666.17 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  188635	      6123 ns/op	10702.96 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  191968	      6067 ns/op	10801.40 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  188276	      6073 ns/op	10791.55 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  185146	      6051 ns/op	10830.04 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  191953	      6139 ns/op	10674.87 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  182553	      6322 ns/op	10365.92 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  186624	      6073 ns/op	10790.94 MB/s	     528 B/op	       3 allocs/op
+BenchmarkFramedHoldback/size=64KiB/hold=32-2       	  197958	      6299 ns/op	10404.97 MB/s	     528 B/op	       3 allocs/op
+PASS
+ok  	wasmgate/internal/proxy/session	60.124s

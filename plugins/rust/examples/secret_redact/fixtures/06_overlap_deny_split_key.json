@@ -1,0 +1,11 @@
+{
+  "name": "overlap-deny-split-key",
+  "phase": "request_body",
+  "flags": ["last"],
+  "spans": true,
+  "block": "d29yZCI6Imh1bnRlcjIifQ==",
+  "overlap": "eyJwYXNz",
+  "expect": {
+    "verdict": "deny"
+  }
+}

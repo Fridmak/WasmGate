@@ -28,8 +28,10 @@ the migration steps an existing plugin author needs.
 `on_event` has the signature `(i64, i32, i32, i32, i32) -> i64`:
 `conn_id, phase, flags, in_ptr, in_len`. The low 32 bits of the result are the
 verdict: `0` allow, `1` deny, `2 + index` selects `route_pools[index]`. Negative
-and out-of-range values are invalid and fail closed. Routing is available only
-for `once` and `headers`.
+and out-of-range values are invalid and fail closed. Routing is available for
+`once`, `headers`, and `http` with `head_policy: first`; `http` with
+`head_policy: each` refuses `route_pools` because a keep-alive connection would
+need a different upstream per message.
 
 ## Configuration mapping
 
@@ -42,12 +44,13 @@ for `once` and `headers`.
 | `timeout: 0` | Selects the `1s` hook deadline. The timer cannot be disabled. |
 | `max_memory_pages: 16` | The default is `17` pages (1.06 MiB). A module may still request fewer. |
 | `max_instances` | Default `64`, hard cap `1024`, per listener. |
-| `route_pools` | Supported for `once` and `headers`; rejected for `stream`. |
-| `body_policy` | `request`, `response` or `both`. Requires `data_mode: headers`. |
+| `route_pools` | Supported for `once`, `headers`, and `http` with `head_policy: first`; rejected for `stream` and `head_policy: each`. |
+| `body_policy` | `request`, `response` or `both`. Requires `data_mode: headers` or `http`. |
 | `max_body_bytes` | Default `1 MiB`; bounds the declared `Content-Length` before the body is read. |
-| `mutation_policy` | `none` by default. `replace` requires `body_policy` and a guest with `CapMutation`. |
+| `mutation_policy` | `none` by default. `replace` requires `body_policy` and a guest with `CapMutation`; `redact` requires `body_policy` and a guest with `CapSpans`. |
 | `inspect_timeout` | Default `3s` for one header block. |
 | `max_header_bytes` | Default `16 KiB`, hard cap `16389`; the header index accepts at most 512 fields. |
+| `hook_budget_per_conn` | Required and greater than zero for every listener with a plugin; bounds the measured guest time charged to one connection. There is no default. |
 
 `headers` with `sni_routes` and without TLS termination is rejected: the proxy
 cannot inspect plaintext HTTP through an encrypted passthrough stream.
@@ -55,7 +58,8 @@ cannot inspect plaintext HTTP through an encrypted passthrough stream.
 ## State and replacements
 
 v4 effects travel in the OUT envelope. The guest must export both
-`wg_out_ptr` and `wg_out_len` when it declares `CapStateOut` or `CapMutation`.
+`wg_out_ptr` and `wg_out_len` when it declares `CapStateOut`, `CapMutation`,
+`CapSpans`, `CapHeaderOps` or `CapBodyReplace`.
 
 - State is optional. The proxy keeps it only for guests that declare both state
   capabilities, and only for the header/body phases selected by `body_policy`.
@@ -63,7 +67,9 @@ v4 effects travel in the OUT envelope. The guest must export both
   clears the bytes but remains present.
 - Replacements are limited to inspected body chunks and require both
   `mutation_policy: replace` and `CapMutation`. The replacement must have exactly
-  the same length as the input chunk. Header mutation is not supported.
+  the same length as the input chunk. A body replacement cannot edit a head:
+  `header_ops: true` is the separate opt-in for masking a header value or
+  dropping a header line, and it does not rewrite framing or hop-by-hop names.
 - Proxy replacements use chunks up to 2 KiB. With mutation enabled, the state
   slot allows 1,984 bytes so both effects fit in the default 4 KiB OUT window.
 - An omitted or truncated result does not commit state or forward replacement
@@ -79,21 +85,22 @@ A legacy deployment that depends on these behaviours needs a guest or
 configuration redesign:
 
 - mutation of opaque `stream` chunks;
-- persistent state between arbitrary stream chunks, or state across keep-alive
-  HTTP exchanges;
-- header mutation;
+- persistent state between arbitrary stream chunks;
+- arbitrary header replacement: `header_ops` supports only value masking and
+  complete line dropping, and it protects framing and hop-by-hop names;
 - fallback from `on_headers` to `on_data`;
 - HTTP/1 upgrades, `CONNECT`, `Expect`, informational responses,
-  `Transfer-Encoding` (including chunked), close-delimited bodies and ambiguous
-  lengths when `body_policy` is enabled;
+  close-delimited bodies and ambiguous lengths when `body_policy` is enabled;
 - HTTP/2 inspection.
 
-`body_policy` also limits the connection to one HTTP/1 exchange. Later
-keep-alive messages are not forwarded.
+`data_mode: http` inspects every message of a keep-alive connection and
+`chunked: decode` accepts `Transfer-Encoding: chunked` bodies; a guest never
+sees chunk framing. `body_policy` in `headers` mode still belongs to the single
+opening request, and the connection closes after its final response.
 
 ## Minimal Rust guest
 
-The reference SDK is `plugins/examples/common`. An event guest exports the v4
+The reference SDK is `plugins/rust/examples/common`. An event guest exports the v4
 surface through `wg_v4_plugin!`:
 
 ```rust
@@ -114,17 +121,17 @@ fn inspect(call: v4::Call, event: v4::Event<'_>, _out: &mut v4::Output<'_>) -> i
 
 A lifecycle-only guest uses `wg_v4_metadata!(v4::CAP_LIFECYCLE)` and exports
 `on_accept`/`on_close` or `on_close_ex` directly, as in
-[`ipguard`](../../plugins/examples/ipguard/src/lib.rs). The macro adds
+[`ipguard`](../../plugins/rust/examples/ipguard/src/lib.rs). The macro adds
 `CapBlob`; lifecycle metadata does not.
 
 ## Build and validate
 
-Run Cargo from `plugins/examples`; Cargo reads `.cargo/config.toml` only from
+Run Cargo from `plugins/rust/examples`; Cargo reads `.cargo/config.toml` only from
 the working directory, and that file pins the 16 KiB wasm stack used by the
 committed guests.
 
 ```bash
-cd plugins/examples
+cd plugins/rust/examples
 cargo test --locked -p wg-common
 cargo build --locked --workspace --release --target wasm32-unknown-unknown
 ```

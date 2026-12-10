@@ -6,7 +6,7 @@
 #
 #   go run ./cmd/wasmgate -config configs/showcase.yaml -validate
 #
-# The prebuilt plugins below use ABI v4. See ../plugins/examples/README.md
+# The prebuilt plugins below use ABI v4. See ../plugins/rust/examples/README.md
 # for each policy's limits before using it outside a loopback demo.
 version: 1
 
@@ -14,19 +14,26 @@ admin_addr: "127.0.0.1:9098"
 admin_pprof: false
 admin_allow_remote: false
 
+# Optional global admission limit (omitted here: disabled):
+# accept_rate:
+#   per_second: 1000
+#   burst: 100
+
 listeners:
   - name: showcase-ipguard
     addr: "127.0.0.1:8100"
     upstream_pool: web
     plugin:
-      path: "../plugins/examples/ipguard/ipguard.wasm"
+      path: "../plugins/rust/examples/ipguard/ipguard.wasm"
+      hook_budget_per_conn: 250ms
 
   # The Basic credentials in http_guard are public demo credentials.
   - name: showcase-http-guard
     addr: "127.0.0.1:8101"
     upstream_pool: web
     plugin:
-      path: "../plugins/examples/http_guard/http_guard.wasm"
+      path: "../plugins/rust/examples/http_guard/http_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
 
@@ -34,7 +41,8 @@ listeners:
     addr: "127.0.0.1:8102"
     upstream_pool: web
     plugin:
-      path: "../plugins/examples/path_router/path_router.wasm"
+      path: "../plugins/rust/examples/path_router/path_router.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
       route_pools: [api, static, ws]
@@ -46,7 +54,8 @@ listeners:
     sni_routes:
       "*.example.com": web
     plugin:
-      path: "../plugins/examples/sni_guard/sni_guard.wasm"
+      path: "../plugins/rust/examples/sni_guard/sni_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: once
       route_pools: [api, static, internal]
 
@@ -54,7 +63,8 @@ listeners:
     addr: "127.0.0.1:8104"
     upstream_pool: web
     plugin:
-      path: "../plugins/examples/protocol_router/protocol_router.wasm"
+      path: "../plugins/rust/examples/protocol_router/protocol_router.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: once
       route_pools: [tls-backend, http-backend, ssh-backend, postgres, redis]
 
@@ -62,15 +72,19 @@ listeners:
     addr: "127.0.0.1:8105"
     upstream_pool: redis
     plugin:
-      path: "../plugins/examples/redis_guard/redis_guard.wasm"
+      path: "../plugins/rust/examples/redis_guard/redis_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: stream
+      hook_budget_per_second: 2s
 
   - name: showcase-stream-guard
     addr: "127.0.0.1:8106"
     upstream_pool: web
     plugin:
-      path: "../plugins/examples/stream_guard/stream_guard.wasm"
+      path: "../plugins/rust/examples/stream_guard/stream_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: stream
+      hook_budget_per_second: 2s
 
   # The same ssl_preread routing without any WASM: useful as a baseline when
   # explaining what the plugin adds (arbitrary policy vs. a static map).
@@ -93,7 +107,8 @@ listeners:
   #     min_version: "1.2"
   #     handshake_timeout: 10s
   #   plugin:
-  #     path: "../plugins/examples/http_headers_guard/http_headers_guard.wasm"
+  #     path: "../plugins/rust/examples/http_headers_guard/http_headers_guard.wasm"
+  #     hook_budget_per_conn: 250ms
   #     data_mode: headers
   #     timeout: 1s
 
@@ -102,7 +117,8 @@ listeners:
     upstream_pool: web
     idle_timeout: 30s
     plugin:
-      path: "../plugins/examples/http_body_guard/http_body_guard.wasm"
+      path: "../plugins/rust/examples/http_body_guard/http_body_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
       body_policy: both
@@ -112,7 +128,8 @@ listeners:
     addr: "127.0.0.1:8110"
     upstream_pool: web
     plugin:
-      path: "../plugins/examples/http_headers_guard/http_headers_guard.wasm"
+      path: "../plugins/rust/examples/http_headers_guard/http_headers_guard.wasm"
+      hook_budget_per_conn: 250ms
       data_mode: headers
       timeout: 1s
 

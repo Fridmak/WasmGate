@@ -1,8 +1,10 @@
 package envelope
 
 import (
+	"bytes"
 	"encoding/binary"
 
+	"wasmgate/internal/plugin/abi4/plan"
 	"wasmgate/internal/plugin/abi4/wire"
 )
 
@@ -30,6 +32,23 @@ func Parse(win []byte) (*Parsed, error) {
 				return nil, errCorrupt
 			}
 			p.State = s.Bytes(win)
+		case wire.SectionOverlap:
+			// Section 7 is a u32 length followed by the same bytes that start
+			// the blob. The blob prefix lets a guest scan overlap and fresh as
+			// one contiguous block; the section makes the boundary explicit.
+			if s.Count != 0 || s.Size < 4 || s.Off < table.ArenaOff+len(p.Blob) || s.Off+s.Size > table.ArenaEnd {
+				return nil, errCorrupt
+			}
+			w := s.Bytes(win)
+			n := uint64(le.Uint32(w))
+			if n > plan.MaxOverlap || n > uint64(len(p.Blob)) || uint64(s.Size) != 4+n {
+				return nil, errCorrupt
+			}
+			if !bytes.Equal(w[4:], p.Blob[:n]) {
+				return nil, errCorrupt
+			}
+			p.OverlapLen = int(n)
+			p.Overlap = w[4:]
 		case wire.SectionIndex:
 			if s.Off < table.ArenaEnd || s.Count == 0 || s.Count > wire.MaxEntries || s.Size != int(s.Count)*entLen {
 				return nil, errCorrupt
@@ -79,6 +98,19 @@ func Parse(win []byte) (*Parsed, error) {
 				return nil, errCorrupt
 			}
 			p.Conn = c
+		case wire.SectionCounters:
+			if s.Count != 0 || s.Size != countersLen || s.Off < table.ArenaEnd {
+				return nil, errCorrupt
+			}
+			w := s.Bytes(win)
+			p.Counters = &Counters{
+				IPWindow:         le.Uint32(w[0:]),
+				SubnetWindow:     le.Uint32(w[4:]),
+				IPConcurrent:     le.Uint32(w[8:]),
+				SubnetConcurrent: le.Uint32(w[12:]),
+				BanStrikes:       le.Uint32(w[16:]),
+				WindowMillis:     le.Uint32(w[20:]),
+			}
 		default:
 			// Unknown sections are skipped by design (forward compatibility).
 		}

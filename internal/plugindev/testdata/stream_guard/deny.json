@@ -1,0 +1,9 @@
+{
+  "name": "stream-guard-deny",
+  "phase": "opaque",
+  "flags": ["first", "client_to_server"],
+  "block": "dW5pb24gc2VsZWN0IDE=",
+  "expect": {
+    "verdict": "deny"
+  }
+}

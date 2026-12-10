@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+
+	"wasmgate/internal/plugin/abi4/plan"
 )
 
 func testEvent() (Event, []byte) {
@@ -488,4 +490,146 @@ func FuzzParse(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, win []byte) {
 		_, _ = Parse(win)
 	})
+}
+
+func TestWriteParseOverlapRoundTrip(t *testing.T) {
+	overlap := []byte("0123456789abcdef")
+	fresh := []byte("ghij")
+	env := mustWrite(t, Event{Block: fresh, Overlap: overlap, State: []byte("state")})
+
+	parsed, err := Parse(env)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	wantBlob := append(append([]byte(nil), overlap...), fresh...)
+	if !bytes.Equal(parsed.Blob, wantBlob) {
+		t.Fatalf("blob = %q, want %q", parsed.Blob, wantBlob)
+	}
+	if parsed.OverlapLen != len(overlap) || !bytes.Equal(parsed.Overlap, overlap) {
+		t.Fatalf("overlap = (%d, %q), want (%d, %q)", parsed.OverlapLen, parsed.Overlap, len(overlap), overlap)
+	}
+	if !bytes.Equal(parsed.Fresh(), fresh) {
+		t.Fatalf("fresh = %q, want %q", parsed.Fresh(), fresh)
+	}
+	if !bytes.Equal(parsed.State, []byte("state")) {
+		t.Fatalf("state = %q", parsed.State)
+	}
+	table := sectionTableOffset(t, env, secOverlap)
+	if got := binary.LittleEndian.Uint32(env[table+8:]); got != uint32(4+len(overlap)) {
+		t.Fatalf("overlap section size = %d, want %d", got, 4+len(overlap))
+	}
+	if off := sectionOffset(t, env, secState); uint64(off) < uint64(binary.LittleEndian.Uint32(env[16:]))+uint64(len(parsed.Blob)) {
+		t.Fatalf("state offset = %d, want it after the blob", off)
+	}
+}
+
+func TestWriteOmitsEmptyOverlapSection(t *testing.T) {
+	env := mustWrite(t, Event{Block: []byte("abc")})
+	if _, err := Parse(env); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	le := binary.LittleEndian
+	for i := 0; i < int(le.Uint16(env[12:])); i++ {
+		if int(le.Uint16(env[24+i*secStride:])) == secOverlap {
+			t.Fatal("zero overlap wrote section 7")
+		}
+	}
+}
+
+func TestParseRejectsMalformedOverlap(t *testing.T) {
+	overlap := []byte("01234567")
+	base := mustWrite(t, Event{Block: []byte("abcd"), Overlap: overlap})
+	le := binary.LittleEndian
+	table := sectionTableOffset(t, base, secOverlap)
+	data := sectionOffset(t, base, secOverlap)
+
+	cases := []struct {
+		name string
+		edit func([]byte)
+	}{
+		{"length above blob", func(b []byte) { le.PutUint32(b[data:], 9) }},
+		{"size does not match length", func(b []byte) { le.PutUint32(b[table+8:], 8) }},
+		{"prefix differs from blob", func(b []byte) { b[data+4] ^= 0xff }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := append([]byte(nil), base...)
+			tc.edit(b)
+			if _, err := Parse(b); err == nil {
+				t.Fatal("malformed overlap accepted")
+			}
+		})
+	}
+
+	t.Run("length above maximum", func(t *testing.T) {
+		// A 65-byte blob makes 65 <= blob_len, so only the ABI maximum rejects.
+		b := mustWrite(t, Event{Block: bytes.Repeat([]byte("x"), 65), Overlap: bytes.Repeat([]byte("y"), 64)})
+		overlapData := sectionOffset(t, b, secOverlap)
+		le.PutUint32(b[overlapData:], 65)
+		if _, err := Parse(b); err == nil {
+			t.Fatal("overlap above the ABI maximum accepted")
+		}
+	})
+}
+
+func TestWriteRejectsInvalidOverlap(t *testing.T) {
+	headerEvent, _ := testEvent()
+	headerEvent.Overlap = []byte("x")
+	cases := []struct {
+		name string
+		ev   Event
+	}{
+		{"above maximum", Event{Block: []byte("abc"), Overlap: bytes.Repeat([]byte("x"), plan.MaxOverlap+1)}},
+		{"with headers", headerEvent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := bytes.Repeat([]byte{0xaa}, 4096)
+			before := append([]byte(nil), dst...)
+			if _, err := Write(dst, tc.ev); err == nil {
+				t.Fatal("invalid overlap accepted")
+			}
+			if !bytes.Equal(dst, before) {
+				t.Fatal("failed Write modified the destination")
+			}
+		})
+	}
+}
+
+func TestWriteParseCounters(t *testing.T) {
+	ev := Event{
+		Block: []byte("abc"),
+		Counters: &Counters{
+			IPWindow: 3, SubnetWindow: 9, IPConcurrent: 1,
+			SubnetConcurrent: 2, BanStrikes: 4, WindowMillis: 60000,
+		},
+	}
+	env := mustWrite(t, ev)
+	parsed, err := Parse(env)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if parsed.Counters == nil || *parsed.Counters != *ev.Counters {
+		t.Fatalf("counters = %+v, want %+v", parsed.Counters, ev.Counters)
+	}
+	if off := sectionOffset(t, env, secCounters); uint64(off) < uint64(binary.LittleEndian.Uint32(env[16:]))+uint64(binary.LittleEndian.Uint32(env[20:])) {
+		t.Fatalf("counters section offset = %d, want it outside the arena", off)
+	}
+}
+
+func TestParseRejectsMalformedCounters(t *testing.T) {
+	env := mustWrite(t, Event{Block: []byte("abc"), Counters: &Counters{IPWindow: 1}})
+	table := sectionTableOffset(t, env, secCounters)
+
+	short := append([]byte(nil), env...)
+	binary.LittleEndian.PutUint32(short[table+8:], countersLen-4)
+	if _, err := Parse(short); err == nil {
+		t.Fatal("short counters section accepted")
+	}
+
+	insideArena := append([]byte(nil), env...)
+	binary.LittleEndian.PutUint32(insideArena[table+4:], 32)
+	if _, err := Parse(insideArena); err == nil {
+		t.Fatal("counters section inside the arena accepted")
+	}
 }

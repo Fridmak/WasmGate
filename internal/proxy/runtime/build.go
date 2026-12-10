@@ -36,10 +36,16 @@ func buildTLSConfig(tc config.TLSConfig) (*tls.Config, error) {
 	if tc.MinVersion == "1.3" {
 		minVer = tls.VersionTLS13
 	}
-	return &tls.Config{
+	cfg := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   minVer,
-	}, nil
+	}
+	// Advertise ALPN only when it is configured: a nil NextProtos keeps the
+	// ALPN extension out of the ServerHello.
+	if len(tc.ALPN) > 0 {
+		cfg.NextProtos = append(cfg.NextProtos, tc.ALPN...)
+	}
+	return cfg, nil
 }
 
 // build compiles cfg into a ready-to-use Snapshot: it turns every configured
@@ -115,6 +121,7 @@ func (r *Runtime) build(version uint64, cfg *config.Config) (*Snapshot, error) {
 		if cp, ok := preparedPlugins[lc.Name]; ok {
 			rl.PluginV4 = cp.v4
 			rl.Pipeline = cp.pipeline
+			rl.Budget = r.registry.listenerBudget(lc.Name, lc.Plugin.HookBudgetPerSecond)
 		}
 		if len(lc.SNIRoutes) > 0 {
 			rl.SNIRoutes = make(map[string]*backend.Pool, len(lc.SNIRoutes))

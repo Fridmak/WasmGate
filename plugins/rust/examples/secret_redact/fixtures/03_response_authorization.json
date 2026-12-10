@@ -1,0 +1,10 @@
+{
+  "name": "response-authorization",
+  "phase": "response_body",
+  "spans": true,
+  "block": "eyJhdXRob3JpemF0aW9uIjoiQmVhcmVyIHh5eiIsInN0YXR1cyI6Im9rIn0=",
+  "expect": {
+    "verdict": "allow",
+    "spans": [{"start": 18, "end": 28}]
+  }
+}

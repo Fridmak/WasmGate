@@ -29,6 +29,7 @@ func TestEngineRejectsInvalidModules(t *testing.T) {
 	}{
 		{"bad abi", module([]byte{0x00, 0x42, 0x00, 0x0b}, 0x0500, 0x3f, 4096, 49152), Options{Plan: InspectRequestHeaders}},
 		{"missing plan caps", module([]byte{0x00, 0x42, 0x00, 0x0b}, 0x0400, uint64(CapBlob), 4096, 49152), Options{Plan: InspectRequestBody | InspectRequestHeaders, InCap: 4096, OutCap: 1024}},
+		{"SSE plan without cap", module([]byte{0x00, 0x42, 0x00, 0x0b}, 0x0400, uint64(CapBlob|CapHeaderIndex|CapStartLine), 4096, 49152), Options{Plan: InspectResponseHeaders | InspectSSEEvents}},
 		{"small window", module([]byte{0x00, 0x42, 0x00, 0x0b}, 0x0400, 0x3f, 4096, 1024), Options{Plan: InspectRequestHeaders, InCap: 4096, OutCap: 1024}},
 		{"no plan", valid, Options{InCap: 4096, OutCap: 1024}},
 		{"empty wasm", nil, Options{Plan: InspectRequestHeaders}},
@@ -40,6 +41,19 @@ func TestEngineRejectsInvalidModules(t *testing.T) {
 				t.Fatal("invalid module accepted")
 			}
 		})
+	}
+}
+
+func TestEngineAcceptsSSEPlanWithCap(t *testing.T) {
+	ctx := context.Background()
+	wasm := module([]byte{0x00, 0x42, 0x00, 0x0b}, 0x0400, uint64(CapBlob|CapHeaderIndex|CapStartLine|CapSSEEvents), 4096, 49152)
+	e, err := New(ctx, wasm, Options{Plan: InspectResponseHeaders | InspectSSEEvents})
+	if err != nil {
+		t.Fatalf("SSE plan with the cap rejected: %v", err)
+	}
+	defer e.Close(ctx)
+	if !e.Plan().Has(PhaseSSEEvent) {
+		t.Fatal("engine plan does not report phase 6")
 	}
 }
 
@@ -220,6 +234,55 @@ func TestEngineMaxInstances(t *testing.T) {
 	}
 }
 
+// TestEventResultElapsedExcludesBorrowWait proves that Elapsed measures only
+// the guest call: a call that never got an instance reports zero, while a real
+// call reports a positive guest span.
+func TestEventResultElapsedExcludesBorrowWait(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(ctx, allowModule(), Options{
+		Plan: InspectRequestHeaders, InCap: 4096, OutCap: 1024, MaxInstances: 1,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer e.Close(ctx)
+
+	e.sem <- struct{}{} // occupy the only instance slot
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	result, err := e.OnEventResult(waitCtx, 1, PhaseRequestHeaders, FlagFirst|FlagLast, testEngineEvent())
+	cancel()
+	<-e.sem
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked event = %v, want context deadline", err)
+	}
+	if result.Elapsed != 0 {
+		t.Fatalf("elapsed for a call that never ran = %s, want 0", result.Elapsed)
+	}
+
+	result, err = e.OnEventResult(ctx, 1, PhaseRequestHeaders, FlagFirst|FlagLast, testEngineEvent())
+	if err != nil || result.Verdict != VerdictAllow {
+		t.Fatalf("normal event = (%+v, %v)", result, err)
+	}
+
+	// A call that runs long enough to exceed the platform clock resolution
+	// still reports its span even when the guest is cut off by the timeout.
+	slow, err := New(ctx, infiniteModule(), Options{
+		Plan: InspectRequestHeaders, InCap: 4096, OutCap: 1024,
+		Timeout: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New slow: %v", err)
+	}
+	defer slow.Close(ctx)
+	result, err = slow.OnEventResult(ctx, 1, PhaseRequestHeaders, FlagFirst|FlagLast, testEngineEvent())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed-out event = %v, want context deadline", err)
+	}
+	if result.Elapsed <= 0 {
+		t.Fatalf("elapsed for a timed-out guest call = %s, want > 0", result.Elapsed)
+	}
+}
+
 func TestEngineCloseIdempotent(t *testing.T) {
 	ctx := context.Background()
 	e, err := New(ctx, allowModule(), Options{Plan: InspectRequestHeaders, InCap: 4096, OutCap: 1024})
@@ -276,6 +339,9 @@ func TestEngineHeaderIndexCap(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer e.Close(ctx)
+	if got := e.HeaderIndexCap(); got != 512 {
+		t.Fatalf("header index cap = %d, want 512", got)
+	}
 
 	block := manyHeaders(512)
 	if v, err := e.OnRequestHeaders(ctx, 1, block); err != nil || v != VerdictAllow {

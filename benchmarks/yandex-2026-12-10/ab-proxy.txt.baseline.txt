@@ -1,0 +1,663 @@
+go: downloading golang.org/x/net v0.60.0
+go: downloading golang.org/x/sys v0.48.0
+go: downloading golang.org/x/text v0.42.0
+PASS
+ok  	wasmgate/cmd/wasmgate	0.007s
+PASS
+ok  	wasmgate/internal/config	0.004s
+PASS
+ok  	wasmgate/internal/controlplane	0.014s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.012s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.006s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.005s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.007s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.004s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   24212	     49000 ns/op	1337.48 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   30601	     36988 ns/op	1771.81 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   21865	     75800 ns/op	 864.59 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	    9530	    110064 ns/op	 595.44 MB/s	      13 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   10000	    113962 ns/op	 575.07 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    1852	    735498 ns/op	1425.67 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    1276	    914793 ns/op	1146.24 MB/s	      78 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	     986	   1154338 ns/op	 908.38 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	     693	   1837751 ns/op	 570.58 MB/s	     142 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     620	   1961131 ns/op	 534.68 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	   83655	     13508 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   34104	     32247 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   42711	     23852 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   26208	     44038 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   23498	     51447 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	27.030s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.006s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.007s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.008s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.007s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.007s
+PASS
+ok  	wasmgate/internal/proxy/server	0.008s
+PASS
+ok  	wasmgate/internal/ratelimit	0.005s
+PASS
+ok  	wasmgate/internal/tlspeek	0.004s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.006s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.005s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.002s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.002s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.002s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.003s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   46908	     27118 ns/op	2416.72 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   34578	     33308 ns/op	1967.58 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   34606	     33937 ns/op	1931.09 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   18739	     66385 ns/op	 987.21 MB/s	       7 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   14827	     77403 ns/op	 846.69 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2589	    436243 ns/op	2403.65 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    2113	    566870 ns/op	1849.77 MB/s	      48 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    2104	    555023 ns/op	1889.25 MB/s	      47 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	    1140	   1101100 ns/op	 952.30 MB/s	     115 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     970	   1260999 ns/op	 831.54 MB/s	      67 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  130570	      8984 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   65596	     18414 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   65654	     18232 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   24406	     49669 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   23792	     52273 ns/op	       2 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	23.114s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.003s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.004s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.007s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.006s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.006s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.006s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.006s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.003s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   38204	     32069 ns/op	2043.57 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   29100	     41082 ns/op	1595.24 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   27670	     41731 ns/op	1570.44 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   15753	     66975 ns/op	 978.51 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   15610	     72697 ns/op	 901.49 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2548	    431839 ns/op	2428.16 MB/s	      38 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    1941	    555886 ns/op	1886.32 MB/s	      52 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    2154	    544230 ns/op	1926.72 MB/s	      46 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	    1124	   1173685 ns/op	 893.41 MB/s	     117 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	    1062	   1238286 ns/op	 846.80 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  135270	      8721 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   67310	     17640 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   67760	     17677 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   24783	     47552 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   22521	     55743 ns/op	       2 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	23.133s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.004s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.004s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.006s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.007s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.008s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.002s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.002s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   45398	     27246 ns/op	2405.35 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   36118	     32067 ns/op	2043.70 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   36997	     32324 ns/op	2027.46 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   18336	     68166 ns/op	 961.42 MB/s	       7 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   17409	     71467 ns/op	 917.01 MB/s	       7 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2664	    441470 ns/op	2375.19 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    2326	    518751 ns/op	2021.35 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    2310	    514824 ns/op	2036.77 MB/s	      43 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	    1174	   1059946 ns/op	 989.27 MB/s	     112 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	    1035	   1144263 ns/op	 916.38 MB/s	     127 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  135445	      8723 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   67989	     17724 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   68067	     17697 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   24970	     47574 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   24074	     53303 ns/op	       2 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	23.036s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.003s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.004s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.007s
+PASS
+ok  	wasmgate/internal/config	0.004s
+PASS
+ok  	wasmgate/internal/controlplane	0.007s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.006s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.004s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.006s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.006s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.003s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   40738	     26667 ns/op	2457.59 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   35238	     32242 ns/op	2032.61 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   36333	     32567 ns/op	2012.35 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   18704	     69063 ns/op	 948.93 MB/s	       7 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   16621	     73087 ns/op	 896.68 MB/s	       7 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2698	    433888 ns/op	2416.70 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    2415	    522467 ns/op	2006.97 MB/s	      44 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    2217	    526526 ns/op	1991.50 MB/s	      45 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	    1177	   1048794 ns/op	 999.79 MB/s	     111 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     934	   1213318 ns/op	 864.22 MB/s	     141 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  134497	      8889 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   68011	     17817 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   67726	     17736 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   24748	     48250 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   23720	     50764 ns/op	       1 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	24.994s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.003s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.004s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.007s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.005s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.003s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   41534	     29270 ns/op	2239.03 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   32020	     37767 ns/op	1735.26 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   31604	     38415 ns/op	1706.01 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   15792	     75216 ns/op	 871.30 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   15824	     85712 ns/op	 764.61 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2370	    495687 ns/op	2115.40 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    1923	    613178 ns/op	1710.07 MB/s	      52 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    1868	    611649 ns/op	1714.34 MB/s	      52 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	     909	   1235866 ns/op	 848.45 MB/s	     145 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     892	   1470662 ns/op	 713.00 MB/s	     147 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  117615	     10080 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   58432	     20293 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   59006	     19935 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   23113	     53063 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   21019	     52597 ns/op	       3 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	23.565s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.004s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.004s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.007s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.005s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.002s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.002s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.003s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   44767	     27825 ns/op	2355.31 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   35592	     34952 ns/op	1875.03 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   36645	     37610 ns/op	1742.51 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   15649	     74723 ns/op	 877.06 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   15913	     79102 ns/op	 828.50 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2580	    458338 ns/op	2287.78 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    1959	    569493 ns/op	1841.25 MB/s	      51 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    2103	    579200 ns/op	1810.39 MB/s	      48 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	    1155	   1212954 ns/op	 864.48 MB/s	     114 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     925	   1291421 ns/op	 811.96 MB/s	     142 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  125104	      9674 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   59508	     20164 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   59824	     19750 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   23828	     51709 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   22234	     55087 ns/op	       2 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	23.756s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.003s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.004s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.006s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.005s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.002s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   43335	     29859 ns/op	2194.88 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   33282	     36219 ns/op	1809.46 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   31711	     36146 ns/op	1813.11 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   15589	     79428 ns/op	 825.10 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   16118	     84752 ns/op	 773.27 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2332	    512513 ns/op	2045.95 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    2032	    595080 ns/op	1762.08 MB/s	      49 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    2170	    577488 ns/op	1815.75 MB/s	      46 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	    1050	   1095613 ns/op	 957.07 MB/s	     125 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     939	   1273127 ns/op	 823.62 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  119604	      9445 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   62602	     18773 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   62649	     18734 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   24264	     50463 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   21151	     52651 ns/op	       3 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	24.475s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.003s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.003s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.007s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.006s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.003s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.005s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.003s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   41314	     29446 ns/op	2225.66 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   29246	     39830 ns/op	1645.39 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   32952	     38649 ns/op	1695.68 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   15748	     69789 ns/op	 939.06 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   16326	     96479 ns/op	 679.28 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2528	    477425 ns/op	2196.32 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    2019	    583051 ns/op	1798.43 MB/s	      53 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    2041	    609174 ns/op	1721.31 MB/s	      49 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	     986	   1143238 ns/op	 917.20 MB/s	     133 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     936	   1460904 ns/op	 717.76 MB/s	     140 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  121279	      9760 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   59385	     19882 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   58585	     20391 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   22416	     52730 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   22843	     52479 ns/op	       2 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	23.872s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.003s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.004s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.004s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.004s
+PASS
+ok  	wasmgate/internal/proxy/server	0.004s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s
+PASS
+ok  	wasmgate/cmd/wasmgate	0.006s
+PASS
+ok  	wasmgate/internal/config	0.003s
+PASS
+ok  	wasmgate/internal/controlplane	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/identity	0.005s
+PASS
+ok  	wasmgate/internal/controlplane/options	0.004s
+PASS
+ok  	wasmgate/internal/controlplane/release	0.006s
+PASS
+ok  	wasmgate/internal/controlplane/session	0.005s
+?   	wasmgate/internal/controlplane/wasmgatepb	[no test files]
+PASS
+ok  	wasmgate/internal/observe	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/engine	0.004s
+PASS
+ok  	wasmgate/internal/plugin/abi4/envelope	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/output	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/plan	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/state	0.003s
+PASS
+ok  	wasmgate/internal/plugin/abi4/wire	0.003s
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+BenchmarkProxyComparison/Throughput/64KiB/direct-2         	   38612	     30386 ns/op	2156.79 MB/s	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_l4-2    	   26972	     37437 ns/op	1750.59 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/wasmgate_full-2  	   29271	     40279 ns/op	1627.06 MB/s	       3 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/nginx_stream-2   	   15284	     90429 ns/op	 724.72 MB/s	       8 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/64KiB/haproxy_tcp-2    	   13773	     86797 ns/op	 755.05 MB/s	       9 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/direct-2          	    2293	    471257 ns/op	2225.06 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_l4-2     	    1873	    853948 ns/op	1227.92 MB/s	      54 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/wasmgate_full-2   	    1365	    902488 ns/op	1161.87 MB/s	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/nginx_stream-2    	     706	   1625188 ns/op	 645.20 MB/s	     186 B/op	       0 allocs/op
+BenchmarkProxyComparison/Throughput/1MiB/haproxy_tcp-2     	     718	   1548863 ns/op	 677.00 MB/s	      46 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/direct-2             	  116955	     10158 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_l4-2        	   58464	     20511 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/wasmgate_full-2      	   58161	     20254 ns/op	       0 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/nginx_stream-2       	   22243	     48696 ns/op	       2 B/op	       0 allocs/op
+BenchmarkProxyComparison/RelayLatency/haproxy_tcp-2        	   20404	     57424 ns/op	       3 B/op	       0 allocs/op
+PASS
+ok  	wasmgate/internal/proxy	23.865s
+PASS
+ok  	wasmgate/internal/proxy/backend	0.004s
+PASS
+ok  	wasmgate/internal/proxy/conn	0.005s
+PASS
+ok  	wasmgate/internal/proxy/httpinspect	0.005s
+PASS
+ok  	wasmgate/internal/proxy/relay	0.003s
+PASS
+ok  	wasmgate/internal/proxy/runtime	0.005s
+PASS
+ok  	wasmgate/internal/proxy/server	0.005s
+PASS
+ok  	wasmgate/internal/ratelimit	0.003s
+PASS
+ok  	wasmgate/internal/tlspeek	0.003s

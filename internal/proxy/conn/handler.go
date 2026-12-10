@@ -3,16 +3,21 @@ package conn
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"sync/atomic"
 	"time"
 
+	"wasmgate/internal/config"
 	"wasmgate/internal/observe"
 	abi4 "wasmgate/internal/plugin/abi4/engine"
+	"wasmgate/internal/proxy/budget"
 	"wasmgate/internal/proxy/httpinspect"
 	"wasmgate/internal/proxy/relay"
 	pruntime "wasmgate/internal/proxy/runtime"
+	"wasmgate/internal/proxy/session"
 	"wasmgate/internal/tlspeek"
 )
 
@@ -91,8 +96,19 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		peerIP, peerPort = clientEndpoint(client)
 	}
 
+	var caps abi4.Caps
+	if rl.PluginV4 != nil {
+		caps = rl.PluginV4.Caps()
+	}
+	// ConnInfo and counters are pre-dial metadata: only modes that dispatch an
+	// event before the dial can carry them. Stream chunks are post-dial.
+	preDial := rl.PluginV4 != nil && rl.Pipeline.PreDial
+	wantConnInfo := preDial && caps.Has(abi4.CapConnInfo)
+	wantCounters := preDial && caps.Has(abi4.CapRateCounters)
+	now := time.Now()
+
 	if rl.RateLimiter != nil {
-		if !rl.RateLimiter.Allow(peerIP, time.Now()) {
+		if !rl.RateLimiter.Allow(peerIP, now) {
 			p.metrics.RejectRate()
 			if ok, dropped := p.sampler.Allow("rate:" + listenerName); ok {
 				p.log.Warn("per-IP connection rate exceeded",
@@ -120,24 +136,42 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		defer rl.ConnGuard.Release(peerIP)
 	}
 
+	// The snapshot is taken after the kernel admitted this connection, so a
+	// guest sees the post-increment window and concurrency values. The kernel
+	// limit checks above have already run and cannot be raised by a verdict.
+	var counterSnapshot *abi4.Counters
+	if wantCounters {
+		c := rateCounters(rl, peerIP, now)
+		counterSnapshot = &c
+	}
+
 	var connID uint64
+	var plugin *budget.Engine
 	if rl.PluginV4 != nil {
 		connID = p.nextID.Add(1)
+		plugin = &budget.Engine{
+			Engine:   rl.PluginV4,
+			Budget:   budget.NewConnBudget(rl.Cfg.Plugin.HookBudgetPerConn),
+			Listen:   rl.Budget,
+			Metrics:  p.metrics,
+			Listener: listenerName,
+		}
 	}
 	var pluginAccepted bool
 	var closeRx, closeTx int64
 	defer func() {
-		if !pluginAccepted || rl.PluginV4 == nil {
+		if !pluginAccepted || plugin == nil {
 			return
 		}
 		// Pair on_close with an accepted connection even if TLS, inspection, or
-		// the upstream dial fails before the relay starts.
-		if err := rl.PluginV4.OnCloseConn(context.Background(), connID, peerIP, closeRx, closeTx); err != nil {
+		// the upstream dial fails before the relay starts. The decorator never
+		// gates lifecycle hooks, so this runs even when the budget is spent.
+		if _, err := plugin.OnCloseConn(context.Background(), connID, peerIP, closeRx, closeTx); err != nil {
 			p.metrics.PluginDiscard()
 		}
 	}()
-	if rl.PluginV4 != nil {
-		verdict, err := rl.PluginV4.OnAccept(ctx, peerIP, peerPort)
+	if plugin != nil {
+		verdict, _, err := plugin.OnAccept(ctx, peerIP, peerPort)
 		if err != nil {
 			p.metrics.PluginDiscard()
 		}
@@ -155,13 +189,31 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		pluginAccepted = true
 	}
 
+	// Bound the rest of the connection when max_conn_lifetime is set. The
+	// deadline cancels the same context path as shutdown, so relay.Join closes
+	// both sockets. on_accept above and the on_close defer are deliberately
+	// outside this deadline.
+	connCtx := ctx
+	if lifetime := rl.Cfg.MaxConnLifetime; lifetime > 0 {
+		var cancel context.CancelFunc
+		connCtx, cancel = context.WithTimeout(ctx, lifetime)
+		defer cancel()
+		stop := context.AfterFunc(connCtx, func() {
+			if errors.Is(connCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				p.metrics.LifetimeClose()
+			}
+		})
+		defer stop()
+	}
+
+	var sniBytes, alpnBytes []byte
 	if rl.TLSConfig != nil {
 		tlsConn := tls.Server(client, rl.TLSConfig)
 		hsTimeout := rl.Cfg.TLS.HandshakeTimeout
 		if hsTimeout <= 0 {
 			hsTimeout = 10 * time.Second
 		}
-		hsCtx, cancel := context.WithTimeout(ctx, hsTimeout)
+		hsCtx, cancel := context.WithTimeout(connCtx, hsTimeout)
 		err := tlsConn.HandshakeContext(hsCtx)
 		cancel()
 		if err != nil {
@@ -169,10 +221,28 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			return
 		}
 		client = tlsConn
+		state := tlsConn.ConnectionState()
+		// Defence in depth: config validation refuses h2 with HTTP/1
+		// inspection, so a snapshot that reaches this point without a
+		// refusal must close the connection instead of handing an h2 stream
+		// to the HTTP/1 parser.
+		if state.NegotiatedProtocol == config.ALPNH2 &&
+			(rl.Pipeline.Mode == pruntime.PluginHeaders || rl.Pipeline.Mode == pruntime.PluginHTTP) {
+			p.log.Warn("h2 negotiated on an HTTP/1 inspection listener; closing",
+				"listener", listenerName,
+			)
+			return
+		}
+		if wantConnInfo {
+			// NegotiatedProtocol is the single protocol this listener chose;
+			// in passthrough mode the guest instead sees the client's offer.
+			sniBytes = []byte(state.ServerName)
+			alpnBytes = []byte(state.NegotiatedProtocol)
+		}
 	}
 
 	targetPool := rl.Pool
-	if len(rl.SNIRoutes) > 0 && rl.TLSConfig == nil {
+	if rl.TLSConfig == nil && (len(rl.SNIRoutes) > 0 || wantConnInfo) {
 		sni, wrapped, err := tlspeek.Peek(client, rl.Cfg.DialTimeout)
 		if err != nil {
 			return
@@ -183,29 +253,48 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 				targetPool = matched
 			}
 		}
+		if wantConnInfo {
+			// These views alias the peek buffer; preDialMeta copies them into
+			// the event payload before DrainTo releases that buffer.
+			if pc, ok := wrapped.(*tlspeek.Conn); ok {
+				raw := pc.Bytes()
+				if host, ok := tlspeek.ParseClientHelloSNI(raw); ok {
+					sniBytes = host
+				}
+				if proto, ok := tlspeek.ParseClientHelloALPN(raw); ok {
+					alpnBytes = proto
+				}
+			}
+		}
 	}
 
-	// L7 inspection before dialing. The HTTP exchange path is opt-in and does
-	// not participate in the opaque relay or the header-only splice path.
+	// L7 inspection before dialing. HTTP inspection is always driven by a
+	// session: a body policy runs one framed exchange, and a head-only
+	// connection is handed to the opaque relay after the first head.
 	var streamHook relay.Inspector
-	var exchange *httpinspect.Exchange
-	if rl.PluginV4 != nil {
+	var httpSession *session.Session
+	var httpPreread session.Preread
+	if plugin != nil {
 		switch rl.Pipeline.Mode {
-		case pruntime.PluginHeaders:
+		case pruntime.PluginHeaders, pruntime.PluginHTTP:
+			label := "headers"
+			if rl.Pipeline.Mode == pruntime.PluginHTTP {
+				label = "http"
+			}
 			_, wrapped, err := tlspeek.PeekChunk(client, rl.Cfg.DialTimeout)
 			if err != nil {
 				return
 			}
 			pc, ok := wrapped.(*tlspeek.Conn)
 			if !ok {
-				p.log.Error("headers mode: peek did not return a buffered connection", "listener", listenerName)
+				p.log.Error(label+" mode: peek did not return a buffered connection", "listener", listenerName)
 				return
 			}
 			client = pc
 			prefix, headers, err := httpinspect.ReadHeaderBlock(pc, rl.Cfg.Plugin.MaxHeaderBytes, rl.Cfg.Plugin.InspectTimeout)
 			if err != nil {
 				p.metrics.HeaderIncomplete()
-				if ok, dropped := p.sampler.Allow("headers:" + listenerName); ok {
+				if ok, dropped := p.sampler.Allow(label + ":" + listenerName); ok {
 					p.log.Warn("request header block rejected",
 						"listener", listenerName,
 						"err", err,
@@ -214,19 +303,29 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 				}
 				return
 			}
+			meta := preDialMeta(client, headers, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
 			var verdict abi4.Verdict
-			if rl.Pipeline.Body {
-				exchange = httpinspect.NewExchange(rl.PluginV4, connID, rl.Cfg.Plugin, rl.Pipeline.ReplaceBody, p.metrics)
-				verdict, err = exchange.PrepareRequest(ctx, headers, prefix[len(headers):])
-			} else {
-				verdict, err = rl.PluginV4.OnRequestHeaders(ctx, connID, headers)
-				if err != nil {
-					p.metrics.PluginDiscard()
+			if rl.Pipeline.HeadPolicy == session.HeadEach || rl.Pipeline.Body {
+				sess, sessErr := session.New(connCtx, plugin, sessionOptions(rl), connID, p.metrics)
+				if sessErr != nil {
+					p.metrics.RejectPlugin()
+					p.log.Warn(label+" session rejected", "listener", listenerName, "err", sessErr)
+					return
 				}
+				defer sess.Close()
+				sess.SetPreDialMeta(meta)
+				httpSession = sess
+				verdict, err = sess.PrepareRequest(connCtx, headers, prefix[len(headers):])
+				httpPreread = session.NewPreread(prefix, len(headers))
+			} else {
+				// One inspected head, then relay.Join: splice stays available
+				// for the rest of the connection (I2b.5). The head-only entry
+				// point reserves no state or pinned instance.
+				verdict, err = session.InspectFirstHead(connCtx, plugin, sessionOptions(rl), connID, headers, meta, p.metrics)
 			}
 			if err != nil || verdict == abi4.VerdictDeny {
 				p.metrics.RejectPlugin()
-				if ok, dropped := p.sampler.Allow("headers_plugin:" + listenerName); ok {
+				if ok, dropped := p.sampler.Allow(label + "_plugin:" + listenerName); ok {
 					p.log.Warn("request rejected during HTTP inspection",
 						"listener", listenerName,
 						"err", err,
@@ -249,7 +348,8 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 				return
 			}
 			client = wrapped
-			verdict, err := rl.PluginV4.OnOpaqueFirst(ctx, connID, chunk)
+			meta := preDialMeta(client, chunk, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
+			verdict, err := plugin.OnOpaqueFirstMeta(connCtx, connID, chunk, meta)
 			if err != nil {
 				p.metrics.PluginDiscard()
 			}
@@ -273,9 +373,8 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			}
 
 		case pruntime.PluginStream:
-			eng := rl.PluginV4
 			streamHook = func(ctx context.Context, connID uint64, dir int32, chunk []byte) (int32, error) {
-				verdict, err := eng.OnOpaqueChunk(ctx, connID, dir, 0, chunk)
+				verdict, err := plugin.OnOpaqueChunk(ctx, connID, dir, 0, chunk)
 				return int32(verdict), err
 			}
 
@@ -288,12 +387,27 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 		}
 	}
 
-	up, server, ok := p.dialWithRetry(ctx, listenerName, targetPool, rl.Cfg.DialTimeout)
+	up, server, ok := p.dialWithRetry(connCtx, listenerName, targetPool, rl.Cfg.DialTimeout)
 	if !ok {
 		return
 	}
 	defer targetPool.Release(up)
 	defer server.Close()
+
+	// A session owns the preread copy; release the peek buffer without the
+	// shared replay so it cannot write the same bytes twice.
+	if httpSession != nil {
+		pc, ok := client.(*tlspeek.Conn)
+		if !ok {
+			p.log.Error("http mode: buffered client missing after dial", "listener", listenerName)
+			return
+		}
+		raw, _, err := pc.DrainTo(io.Discard)
+		if err != nil {
+			return
+		}
+		client = raw
+	}
 
 	// Replay the peeked prefix synchronously, before join starts. This removes
 	// the only shared *tlspeek.Conn between the two copy goroutines: after this
@@ -302,7 +416,7 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	var prefix int64
 	if pc, ok := client.(*tlspeek.Conn); ok {
 		if streamHook != nil && len(pc.Bytes()) > 0 {
-			verdict, err := streamHook(ctx, connID, 0, pc.Bytes())
+			verdict, err := streamHook(connCtx, connID, 0, pc.Bytes())
 			if err != nil {
 				p.metrics.PluginDiscard()
 			}
@@ -328,12 +442,64 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 	p.log.Debug("proxying", "listener", listenerName, "pool", targetPool.Name(), "upstream", up.Address())
 
 	var rx, tx int64
-	if exchange != nil {
-		rx, tx = exchange.Join(ctx, client, server, rl.Cfg.IdleTimeout)
-	} else {
-		rx, tx = relay.Join(ctx, client, server, rl.Cfg.IdleTimeout, streamHook, p.metrics, connID)
+	switch {
+	case httpSession != nil:
+		result, _ := httpSession.Run(connCtx, httpPreread, client, server)
+		rx, tx = result.Rx, result.Tx
+	default:
+		rx, tx = relay.Join(connCtx, client, server, rl.Cfg.IdleTimeout, streamHook, p.metrics, connID)
 	}
 	tx += prefix
 	closeRx, closeTx = rx, tx
 	p.metrics.AddBytes(rx + tx)
+}
+
+// sessionOptions maps the resolved listener pipeline to the immutable session
+// policy. It never reads a configuration string in the data path.
+func sessionOptions(rl pruntime.ResolvedListener) session.Options {
+	pc := rl.Cfg.Plugin
+	o := session.Options{
+		HeadPolicy:     rl.Pipeline.HeadPolicy,
+		StateScope:     rl.Pipeline.StateScope,
+		StateModel:     rl.Pipeline.StateModel,
+		Body:           session.BodyNone,
+		Mutation:       session.MutationNone,
+		Overlap:        rl.Pipeline.Overlap,
+		Holdback:       rl.Pipeline.Holdback,
+		Chunked:        rl.Pipeline.Chunked,
+		SSE:            rl.Pipeline.SSE,
+		HeaderOps:      rl.Pipeline.HeaderOps,
+		MaxHeader:      pc.MaxHeaderBytes,
+		MaxBody:        pc.MaxBodyBytes,
+		InspectTimeout: pc.InspectTimeout,
+		IdleTimeout:    rl.Cfg.IdleTimeout,
+	}
+	if rl.Pipeline.Buffered {
+		o.BodyMode = session.BodyBuffered
+		o.MaxBufferedBody = rl.Pipeline.MaxBufferedBody
+	}
+	if o.MaxHeader <= 0 {
+		o.MaxHeader = config.DefaultMaxHeaderBytes
+	}
+	if o.MaxBody <= 0 {
+		o.MaxBody = config.DefaultMaxBodyBytes
+	}
+	if o.InspectTimeout <= 0 {
+		o.InspectTimeout = config.DefaultInspectTimeout
+	}
+	switch pc.BodyPolicy {
+	case config.BodyPolicyRequest:
+		o.Body = session.BodyRequest
+	case config.BodyPolicyResponse:
+		o.Body = session.BodyResponse
+	case config.BodyPolicyBoth:
+		o.Body = session.BodyBoth
+	}
+	switch pc.MutationPolicy {
+	case config.MutationPolicyReplace:
+		o.Mutation = session.MutationReplace
+	case config.MutationPolicyRedact:
+		o.Mutation = session.MutationRedact
+	}
+	return o
 }

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 	"wasmgate/internal/config"
+	"wasmgate/internal/config/configtest"
 	"wasmgate/internal/observe"
 	pruntime "wasmgate/internal/proxy/runtime"
 )
@@ -44,6 +45,41 @@ func TestServerMetricsCountConnectionLifecycle(t *testing.T) {
 	if s := m.Snapshot(); s.ConfigVersion != 1 {
 		t.Fatalf("config_version = %d, want 1 after Start", s.ConfigVersion)
 	}
+}
+
+// TestAcceptLimiterRejectsBeforeGoroutineAndUpdatesOnReload covers I1.3 and the
+// accept limiter's reload contract: the socket is refused before connWG.Add, no
+// handler goroutine sees it, and a successful reload updates the same bucket
+// in place so connections are admitted again.
+func TestAcceptLimiterRejectsBeforeGoroutineAndUpdatesOnReload(t *testing.T) {
+	m := observe.NewMetrics()
+	cfg := validated(t, edgeConfig([]string{startEcho(t)}, nil))
+	cfg.AcceptRate = config.AcceptRate{PerSecond: 1, Burst: 1}
+	srv := New(testLogger(), pruntime.New(cfg), m)
+	addr := startServer(t, srv)
+
+	first := roundTrip(t, addr) // consumes the single token
+	_ = first.Close()
+
+	rejected := dial(t, addr)
+	_ = rejected.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := rejected.Read(make([]byte, 1)); err == nil {
+		t.Fatal("connection beyond the accept burst was not refused")
+	}
+	_ = rejected.Close()
+	// RejectAccept runs before the socket is closed, so the client-side error
+	// above already orders the counter update before this read.
+	if got := m.Snapshot(); got.ConnectionsAcceptRejected != 1 || got.ConnectionsAccepted != 1 {
+		t.Fatalf("after reject: accepted=%d reject_accept=%d", got.ConnectionsAccepted, got.ConnectionsAcceptRejected)
+	}
+
+	next := validated(t, edgeConfig([]string{startEcho(t)}, nil))
+	next.AcceptRate = config.AcceptRate{PerSecond: 1_000_000, Burst: 1_000_000}
+	if _, err := srv.Reload(context.Background(), next); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	again := roundTrip(t, addr)
+	_ = again.Close()
 }
 
 // TestServerMetricsCountReload checks that a successful Reload bumps the reload
@@ -393,7 +429,7 @@ func TestReloadRejectsBrokenPlugin(t *testing.T) {
 	addr, srv := newTestServer(t, nil)
 
 	bad := edgeConfig([]string{"127.0.0.1:9000"}, func(lc *config.ListenerConfig) {
-		lc.Plugin = config.PluginConfig{Path: "does-not-exist.wasm"}
+		lc.Plugin = config.PluginConfig{Path: "does-not-exist.wasm", HookBudgetPerConn: time.Minute}
 	})
 	if _, err := srv.Reload(context.Background(), bad); err == nil {
 		t.Fatal("Reload succeeded with a non-existent plugin file")
@@ -473,7 +509,7 @@ func TestReloadUnderLoadZeroDroppedConnections(t *testing.T) {
 		if step%3 == 0 {
 			pl = config.PluginConfig{Wasm: wasmAllow}
 		}
-		return &config.Config{
+		return configtest.Apply(&config.Config{
 			Version: 1,
 			Listeners: []config.ListenerConfig{{
 				Name:         "edge",
@@ -487,7 +523,7 @@ func TestReloadUnderLoadZeroDroppedConnections(t *testing.T) {
 			Pools: map[string]config.PoolConfig{
 				"web": {Balance: balance, Servers: servers},
 			},
-		}
+		})
 	}
 
 	srv := New(testLogger(), pruntime.New(validated(t, cfgFor(0))), nil)
@@ -687,12 +723,12 @@ func edgeConfig(backends []string, mutate func(*config.ListenerConfig)) *config.
 	if mutate != nil {
 		mutate(&lc)
 	}
-	return &config.Config{Version: 1, Listeners: []config.ListenerConfig{lc}, Pools: map[string]config.PoolConfig{"web": {Servers: backends}}}
+	return configtest.Apply(&config.Config{Version: 1, Listeners: []config.ListenerConfig{lc}, Pools: map[string]config.PoolConfig{"web": {Servers: backends}}})
 }
 
 func validated(tb testing.TB, cfg *config.Config) *config.Config {
 	tb.Helper()
-	if err := cfg.Validate(); err != nil {
+	if err := configtest.Apply(cfg).Validate(); err != nil {
 		tb.Fatalf("validate: %v", err)
 	}
 	return cfg

@@ -1,0 +1,8 @@
+{
+  "name": "allow-event-stream-head",
+  "phase": "response_headers",
+  "block": "SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LVR5cGU6IHRleHQvZXZlbnQtc3RyZWFtDQoNCg==",
+  "expect": {
+    "verdict": "allow"
+  }
+}

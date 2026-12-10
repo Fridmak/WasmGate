@@ -6,6 +6,10 @@ toolchain go1.27.4
 
 require gopkg.in/yaml.v3 v3.0.1
 
+require wasmgate/plugins/go/template v0.0.0
+
+replace wasmgate/plugins/go/template => ./plugins/go/template
+
 require (
 	github.com/tetratelabs/wazero v1.12.0
 	google.golang.org/grpc v1.85.0

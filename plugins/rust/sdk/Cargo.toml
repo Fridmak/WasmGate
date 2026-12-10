@@ -1,0 +1,17 @@
+[package]
+name = "wg-sdk"
+version = "4.0.0"
+edition = "2021"
+publish = false
+description = "No-std author SDK for WasmGate ABI v4 plugins"
+
+# The SDK is its own workspace: the reference guests live in
+# plugins/rust/examples/Cargo.toml, and a path dependency on this crate keeps both
+# builds independent. The version tracks the ABI major (4.x).
+[workspace]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wg-common = { path = "../examples/common" }

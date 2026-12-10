@@ -1,4 +1,4 @@
-# CI: format/vet/lint, Go tests, Rust guest builds, and .NET tests.
+# CI: format/vet/lint, Go tests, Rust and TinyGo guest builds, and .NET tests.
 #
 # Go jobs:
 #   lint — fails on any unformatted file (gofmt), go vet, go.mod/go.sum drift
@@ -12,7 +12,7 @@
 # Rust job:
 #   Builds the reference guests with the pinned toolchain and compares every
 #   committed .wasm byte-for-byte with the fresh build. It must run from
-#   plugins/examples: Cargo reads .cargo/config.toml from the working
+#   plugins/rust/examples: Cargo reads .cargo/config.toml from the working
 #   directory, and that file selects the 16 KiB wasm stack used by the
 #   committed artifacts.
 name: CI
@@ -94,6 +94,15 @@ jobs:
       - name: go test
         run: go test -count=1 ${{ matrix.race }} ./...
 
+      # The Go SDK and its template are separate modules, so the root
+      # `go test ./...` does not reach them. They carry the author-facing
+      # primitives that plugins are written against.
+      - name: Go SDK and template tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          (cd plugins/go/sdk && go test -count=1 ./...)
+          (cd plugins/go/template && go test -count=1 ./...)
+
       # The showcase references every committed guest; -validate compiles them
       # through the real ABI loader, so a stale or invalid artifact fails here.
       - name: Validate showcase config and plugins (Linux)
@@ -106,17 +115,17 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: plugins/examples
+        working-directory: plugins/rust/examples
     steps:
       - uses: actions/checkout@v5
 
       # Keep CI pinned to the toolchain and target declared in
-      # plugins/examples/rust-toolchain.toml. A runner image may ship Rust,
+      # plugins/rust/examples/rust-toolchain.toml. A runner image may ship Rust,
       # but it does not guarantee this version or the wasm32 target.
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           targets: wasm32-unknown-unknown
           components: rustfmt
 
@@ -124,6 +133,15 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo test --locked -p wg-common
+
+      # The SDK and both templates are separate workspaces under plugins/rust.
+      # They carry the author API and the reference lifecycle guest, which the
+      # examples workspace never compiles.
+      - name: SDK and template tests
+        run: |
+          (cd ../sdk && cargo fmt --all -- --check && cargo test --locked)
+          (cd ../template && cargo fmt --all -- --check && cargo test --locked)
+          (cd ../template-lifecycle && cargo fmt --all -- --check && cargo test --locked)
 
       - name: Build Wasm guests
         run: cargo build --locked --workspace --release --target wasm32-unknown-unknown
@@ -140,12 +158,35 @@ jobs:
             fi
           done
           if [ "$status" -ne 0 ]; then
-            echo "Rebuild from plugins/examples and commit the guests:"
+            echo "Rebuild from plugins/rust/examples and commit the guests:"
             echo "  cargo build --locked --workspace --release --target wasm32-unknown-unknown"
             echo "  for guest in */*.wasm; do cp \"target/wasm32-unknown-unknown/release/\${guest##*/}\" \"\$guest\"; done"
             exit 1
           fi
           echo "all committed guests match the fresh build"
+
+  tinygo-guests:
+    name: Go guest (TinyGo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The committed Go artifact is not required to be byte-reproducible:
+      # different hosts produce different wasm. Build it here and prove the
+      # policy through the language-independent fixtures instead.
+      - uses: acifani/setup-tinygo@v3
+        with:
+          tinygo-version: "0.45.0"
+
+      - name: Build and test the Go guest
+        run: |
+          (cd plugins/go/examples/ipguard && tinygo build -o /tmp/ipguard.wasm -target=wasm-unknown -gc=leaking -no-debug .)
+          go run ./cmd/wasmgate plugin test --wasm /tmp/ipguard.wasm --fixtures plugins/conformance/ipguard
 
   dotnet:
     name: .NET (build + format + tests)

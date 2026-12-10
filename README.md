@@ -72,20 +72,25 @@ full deployment guide is in [docs/en/deployment.md](docs/en/deployment.md).
 
 ## Quick start
 
+The annotated `configs/wasmgate.yaml` is a reference configuration: its example
+upstreams on ports `9001`/`9002` are not started by this repository. For a
+self-contained smoke test, use the standalone Docker scenario, which starts an
+NGINX backend and routes traffic to it:
+
 ```bash
-# Build a static binary
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o wasmgate ./cmd/wasmgate
-
-# Validate the example configuration (also compiles every referenced plugin)
-./wasmgate -config configs/wasmgate.yaml -validate
-
-# Run it
-./wasmgate -config configs/wasmgate.yaml
-
-# The example listens on 127.0.0.1:8080 and exposes metrics on 127.0.0.1:9099
+docker compose -f deployments/scenarios/02-standalone-data-plane/compose.yml up --build
 curl http://127.0.0.1:8080/
-curl http://127.0.0.1:9099/metrics
 ```
+
+To validate the reference configuration without starting it:
+
+```bash
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o wasmgate ./cmd/wasmgate
+./wasmgate -config configs/wasmgate.yaml -validate
+```
+
+Validation compiles only plugins referenced by the selected configuration; the
+plugins in `configs/wasmgate.yaml` are intentionally commented out.
 
 Minimal configuration:
 
@@ -143,7 +148,9 @@ internal/proxy/conn/    connection pipeline and dialing
 internal/proxy/server/  listener lifecycle, reload and probes
 internal/proxy/backend/ pools, balancing, health and breakers
 internal/proxy/relay/  bidirectional relay and idle/splice paths
-internal/proxy/httpinspect/ HTTP/1 framing and body policy
+internal/proxy/framer/ HTTP/1 body framing and bounded units
+internal/proxy/session/ HTTP/1 head and body inspection
+internal/proxy/httpinspect/ bounded HTTP/1 request-head collection
 internal/plugin/abi4/  ABI v4 runtime: envelope, plan, engine, lifecycle
 internal/tlspeek/      SNI parser for passthrough
 internal/ratelimit/    sliding-window limiter
@@ -154,7 +161,13 @@ internal/controlplane/identity/ enrollment and certificate files
 internal/controlplane/release/ signed releases and artifacts
 internal/controlplane/session/ transport, heartbeat and dispatch
 control-plane/         C# control plane and tests
-plugins/examples/      nine reference plugins (Rust, prebuilt .wasm)
+plugins/rust/examples/  eleven reference plugins (Rust, prebuilt .wasm)
+plugins/rust/sdk/       wg-sdk author crate for ABI v4 policies
+plugins/rust/template/  starting point for wasmgate plugin new
+plugins/go/sdk/         wg author package for TinyGo policies
+plugins/go/examples/    ipguard lifecycle guest (Go, prebuilt .wasm)
+plugins/go/template/    Go starting point for wasmgate plugin new --lang go
+plugins/conformance/    language-independent policy fixtures
 configs/               example and showcase configurations
 deployments/           deployment scenarios, Dockerfiles, systemd, dev certificates
 benchmarks/            raw benchmark output

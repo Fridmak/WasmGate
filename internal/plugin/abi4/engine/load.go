@@ -113,6 +113,16 @@ func (e *Engine) instantiate(ctx context.Context) (*instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("abi4: instantiate: %w", err)
 	}
+	// Reactor modules built by TinyGo and other wasm-unknown toolchains export
+	// _initialize and trap in every exported function until it has been called
+	// once. The call runs under the load deadline: an initialization failure
+	// leaves the instance unusable, so the load fails instead of serving traps.
+	if init := mod.ExportedFunction("_initialize"); init != nil {
+		if _, err := init.Call(ctx); err != nil {
+			_ = mod.Close(ctx)
+			return nil, fmt.Errorf("abi4: _initialize: %w", err)
+		}
+	}
 	mem := mod.Memory()
 	if e.plan.HasEventPhases() && mem == nil {
 		_ = mod.Close(ctx)
@@ -140,6 +150,10 @@ func (e *Engine) instantiate(ctx context.Context) (*instance, error) {
 		return nil, err
 	}
 	caps := Caps(stack[0])
+	if unknown := caps &^ KnownCaps; unknown != 0 {
+		_ = mod.Close(ctx)
+		return nil, fmt.Errorf("abi4: unknown capability bits %#x", unknown)
+	}
 	if !caps.Has(e.required) {
 		_ = mod.Close(ctx)
 		return nil, fmt.Errorf("abi4: plan/policy requires caps %#x, module declares %#x", e.required, caps)
@@ -177,7 +191,7 @@ func (e *Engine) instantiate(ctx context.Context) (*instance, error) {
 			return nil, errors.New("abi4: missing on_event")
 		}
 		inst.bufPtr = ptr
-		if caps&(CapStateOut|CapMutation) != 0 {
+		if caps&(CapStateOut|CapMutation|CapSpans|CapHeaderOps|CapBodyReplace) != 0 {
 			outPtrFn := mod.ExportedFunction("wg_out_ptr")
 			outLenFn := mod.ExportedFunction("wg_out_len")
 			if outPtrFn == nil || outLenFn == nil {

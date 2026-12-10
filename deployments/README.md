@@ -1,6 +1,6 @@
 # Deployment scenarios
 
-Ready-to-use assets for the five common deployments. Each scenario has its own
+Ready-to-use assets for the six common deployments. Each scenario has its own
 README; shared Dockerfiles and scripts stay at the top level.
 
 | # | Scenario | Use when | Assets |
@@ -10,6 +10,7 @@ README; shared Dockerfiles and scripts stay at the top level.
 | 3 | [Control plane only](scenarios/03-control-plane/) | agents run elsewhere | compose, `.env.example` |
 | 4 | [Single-node systemd](scenarios/04-single-node-systemd/) | one VM runs CP + DP | systemd units, env/YAML examples |
 | 5 | [Data-plane fleet](scenarios/05-dp-fleet/) | one CP and many DPs | fleet script, YAML, `.env.example` |
+| 6 | [Integration matrix](scenarios/06-integration-matrix/) | verify every proxy capability and the managed deploy path end to end | compose, two backends, scenario client |
 
 ## Shared assets
 

@@ -73,20 +73,25 @@ Native AOT архив control plane для Linux amd64, Docker-образы, `SH
 
 ## Быстрый старт
 
+Файл `configs/wasmgate.yaml` является справочной конфигурацией: указанные в нём
+upstream на портах `9001`/`9002` не запускаются этим репозиторием. Для
+самодостаточной проверки используйте Docker-сценарий, который запускает NGINX
+и направляет к нему трафик:
+
 ```bash
-# Статический бинарник
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o wasmgate ./cmd/wasmgate
-
-# Проверить конфигурацию (заодно компилируются все указанные плагины)
-./wasmgate -config configs/wasmgate.yaml -validate
-
-# Запустить
-./wasmgate -config configs/wasmgate.yaml
-
-# Пример слушает 127.0.0.1:8080, метрики — на 127.0.0.1:9099
+docker compose -f deployments/scenarios/02-standalone-data-plane/compose.yml up --build
 curl http://127.0.0.1:8080/
-curl http://127.0.0.1:9099/metrics
 ```
+
+Чтобы проверить справочную конфигурацию без запуска:
+
+```bash
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o wasmgate ./cmd/wasmgate
+./wasmgate -config configs/wasmgate.yaml -validate
+```
+
+Проверка компилирует только плагины, указанные в выбранной конфигурации; в
+`configs/wasmgate.yaml` плагины намеренно закомментированы.
 
 Минимальная конфигурация:
 
@@ -144,7 +149,9 @@ internal/proxy/conn/    pipeline соединения и dial
 internal/proxy/server/  жизненный цикл листенеров, reload и probes
 internal/proxy/backend/ пулы, балансировка, health и breakers
 internal/proxy/relay/  двунаправленный relay и idle/splice paths
-internal/proxy/httpinspect/ HTTP/1 framing и body policy
+internal/proxy/framer/ framing тела HTTP/1 и ограниченные units
+internal/proxy/session/ инспекция head и body HTTP/1
+internal/proxy/httpinspect/ ограниченный сбор request-head HTTP/1
 internal/plugin/abi4/  рантайм ABI v4: envelope, plan, engine, lifecycle
 internal/tlspeek/      парсер SNI для passthrough
 internal/ratelimit/    скользящее окно
@@ -155,7 +162,13 @@ internal/controlplane/identity/ enrollment и файлы сертификато�
 internal/controlplane/release/ подписанные релизы и артефакты
 internal/controlplane/session/ transport, heartbeat и dispatch
 control-plane/         C# control plane и тесты
-plugins/examples/      девять эталонных плагинов (Rust, готовые .wasm)
+plugins/rust/examples/  одиннадцать эталонных плагинов (Rust, готовые .wasm)
+plugins/rust/sdk/       крейт wg-sdk для политик ABI v4
+plugins/rust/template/  стартовая точка для wasmgate plugin new
+plugins/go/sdk/         пакет wg для политик на TinyGo
+plugins/go/examples/    lifecycle-гость ipguard (Go, готовый .wasm)
+plugins/go/template/    Go-стартовая точка для wasmgate plugin new --lang go
+plugins/conformance/    языко-независимые фикстуры политик
 configs/               пример и showcase-конфигурация
 deployments/           сценарии развёртывания, Dockerfile'ы, systemd, dev-сертификаты
 benchmarks/            сырой вывод бенчмарков

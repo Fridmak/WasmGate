@@ -1,0 +1,11 @@
+{
+  "name": "ipguard-allow-loopback",
+  "phase": "lifecycle",
+  "conn": {
+    "remote_ip": "127.0.0.1",
+    "remote_port": 1234
+  },
+  "expect": {
+    "verdict": "allow"
+  }
+}

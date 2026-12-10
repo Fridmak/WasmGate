@@ -1,0 +1,131 @@
+name: wasmgate-integration
+
+services:
+  control-plane:
+    build:
+      context: ../../..
+      dockerfile: deployments/docker/control-plane.Dockerfile
+    restart: unless-stopped
+    environment:
+      WASMGATE_CP_SQLITE_PATH: "/data/control.db"
+      WASMGATE_CP_AGENT_CA_KEY: "/data/ca/agents-ca.key"
+      WASMGATE_CP_SIGNING_KEY: "/data/keys/release-signing.key"
+      WASMGATE_CP_GRPC_LISTEN: "https://0.0.0.0:9096"
+      WASMGATE_CP_HTTP_LISTEN: "http://0.0.0.0:9097"
+      WASMGATE_CP_GRPC_TLS_CERT: "/certs/server.crt"
+      WASMGATE_CP_GRPC_TLS_KEY: "/certs/server.key"
+      WASMGATE_CP_GRPC_CLIENT_CA: "/data/ca/agents-ca.crt"
+      WASMGATE_CP_ADMIN_TOKEN: "${WASMGATE_CP_ADMIN_TOKEN:?set WASMGATE_CP_ADMIN_TOKEN}"
+    ports:
+      - "127.0.0.1:9096:9096"
+      - "127.0.0.1:9097:9097"
+    volumes:
+      - cpdata:/data
+      - ./certs:/certs:ro
+      - ../../../plugins:/plugins:ro
+
+  web:
+    image: nginx:alpine
+    restart: unless-stopped
+    volumes:
+      - ./web:/etc/nginx/conf.d:ro
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+
+  cp-ready:
+    image: alpine:3.22
+    profiles: ["dp"]
+    depends_on:
+      - control-plane
+    command:
+      - sh
+      - -c
+      - until wget -qO- http://control-plane:9097/readyz >/dev/null; do sleep 1; done
+
+  dp-init:
+    image: alpine:3.22
+    profiles: ["dp"]
+    volumes:
+      - dpdata:/data
+      - ./config/wasmgate.yaml:/seed/wasmgate.yaml:ro
+    command:
+      - sh
+      - -c
+      - test -f /data/wasmgate.yaml || cp /seed/wasmgate.yaml /data/wasmgate.yaml; chown -R 10001:10001 /data
+
+  release-key:
+    image: alpine:3.22
+    profiles: ["dp"]
+    depends_on:
+      - control-plane
+    volumes:
+      - cpdata:/cpdata:ro
+      - dpkey:/out
+    command:
+      - sh
+      - -c
+      - >-
+        until test -f /cpdata/keys/release-signing.key.pub; do sleep 1; done;
+        cp /cpdata/keys/release-signing.key.pub /out/release-signing.key.pub;
+        chmod 0444 /out/release-signing.key.pub
+
+  data-plane:
+    build:
+      context: ../../..
+      dockerfile: deployments/docker/data-plane.Dockerfile
+      args:
+        VERSION: integration
+    restart: unless-stopped
+    profiles: ["dp"]
+    depends_on:
+      cp-ready:
+        condition: service_completed_successfully
+      dp-init:
+        condition: service_completed_successfully
+      release-key:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:18081:8081"
+      - "127.0.0.1:18089:8089"
+
+    environment:
+      WASMGATE_ADMIN_TOKEN: "${WASMGATE_ADMIN_TOKEN:?set WASMGATE_ADMIN_TOKEN}"
+    volumes:
+      - dpdata:/data
+      - ./certs:/certs:ro
+      - dpkey:/keys:ro
+      - ../../../plugins:/plugins:ro
+    command:
+      - -config
+      - /data/wasmgate.yaml
+      - -cp
+      - https://control-plane:9096
+      - -cp-server-ca
+      - /certs/server.crt
+      - -cp-release-key
+      - /keys/release-signing.key.pub
+      - -cp-token
+      - ${WASMGATE_ENROLL_TOKEN:-}
+      - -cp-agent-id
+      - ${WASMGATE_AGENT_ID:-}
+      - -cp-name
+      - dp-01
+      - -cp-environment
+      - prod
+      - -cp-labels
+      - role=demo
+      - -cp-state
+      - /data/agent
+
+  client:
+    build:
+      context: ./client
+    profiles: ["test"]
+
+volumes:
+  cpdata:
+  dpdata:
+  dpkey:
