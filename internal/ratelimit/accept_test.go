@@ -61,8 +61,11 @@ func TestAcceptDisabledAndUpdate(t *testing.T) {
 
 	// Update is in place: the same pointer sees the new rate.
 	a.Update(10, 2)
-	if !a.Allow(now) || !a.Allow(now) {
-		t.Fatal("updated limiter denied its initial burst")
+	if !a.Allow(now) {
+		t.Fatal("updated limiter denied its first burst token")
+	}
+	if !a.Allow(now) {
+		t.Fatal("updated limiter denied its second burst token")
 	}
 	if a.Allow(now) {
 		t.Fatal("updated limiter admitted past its burst")
@@ -92,11 +95,35 @@ func TestAcceptClampsToNewBurst(t *testing.T) {
 		}
 	}
 	a.Update(100, 3) // shrink the bucket below the current balance of 3
-	if !a.Allow(now) || !a.Allow(now) || !a.Allow(now) {
-		t.Fatal("shrunk burst did not keep three tokens")
+	if !a.Allow(now) {
+		t.Fatal("shrunk burst dropped its first token")
+	}
+	if !a.Allow(now) {
+		t.Fatal("shrunk burst dropped its second token")
+	}
+	if !a.Allow(now) {
+		t.Fatal("shrunk burst dropped its third token")
 	}
 	if a.Allow(now) {
 		t.Fatal("shrunk burst kept more than three tokens")
+	}
+}
+
+// TestAcceptUpdateRaisesBurstAdmitsAgain pins the reload contract: a higher
+// burst admits on the same clock tick, even though the previous admission spent
+// the last token and refill has no elapsed time to credit yet.
+func TestAcceptUpdateRaisesBurstAdmitsAgain(t *testing.T) {
+	a := NewAccept(1, 1)
+	now := time.Unix(1000, 0)
+	if !a.Allow(now) {
+		t.Fatal("initial token denied")
+	}
+	if a.Allow(now) {
+		t.Fatal("second admission admitted")
+	}
+	a.Update(1_000_000, 1_000_000)
+	if !a.Allow(now) {
+		t.Fatal("raised burst did not admit on the same tick")
 	}
 }
 

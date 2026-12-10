@@ -36,7 +36,9 @@ func NewAccept(perSecond, burst int) *Accept {
 // Update changes the rate and burst in place, so callers that hold the limiter
 // (the accept loop) observe the new values on the next admission. State is
 // kept and clamped to the new burst; changing from disabled to enabled starts
-// a full bucket. It is called on the cold reload path.
+// a full bucket, and raising the burst tops the bucket up to the new capacity
+// so that a reload admits again even when the clock has not advanced since the
+// previous refusal. It is called on the cold reload path.
 func (a *Accept) Update(perSecond, burst int) {
 	if a == nil {
 		return
@@ -59,7 +61,7 @@ func (a *Accept) Update(perSecond, burst int) {
 		return
 	}
 	full := burstUnits * tokenScale
-	if oldBurst == 0 {
+	if oldBurst == 0 || oldBurst < burstUnits {
 		a.tokens.Store(full)
 		return
 	}
@@ -125,12 +127,12 @@ func (a *Accept) refill(rate, burst, nowNano int64) {
 		if add <= 0 {
 			return
 		}
-		cap := burst * tokenScale
+		limit := burst * tokenScale
 		for {
 			tokens := a.tokens.Load()
 			next := tokens + add
-			if next > cap {
-				next = cap
+			if next > limit {
+				next = limit
 			}
 			if a.tokens.CompareAndSwap(tokens, next) {
 				return
