@@ -1,0 +1,93 @@
+{
+  "folders": [
+    {
+      "name": "Root",
+      "path": "."
+    },
+    {
+      "name": "Core (Go)",
+      "path": "cmd"
+    },
+    {
+      "name": "Internal Logic (Go)",
+      "path": "internal"
+    },
+    {
+      "name": "Control Plane",
+      "path": "control-plane"
+    },
+    {
+      "name": "Local",
+      "path": "local"
+    },
+    {
+      "name": "Plugins & SDK",
+      "path": "plugins"
+    },
+    {
+      "name": "Configs",
+      "path": "configs"
+    },
+    {
+      "name": "Deployments",
+      "path": "deployments"
+    },
+    {
+      "name": "Scripts",
+      "path": "scripts"
+    },
+    {
+      "name": "Docs",
+      "path": "docs"
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/.git": true,
+      "**/bin": true,
+      "**/obj": true,
+      "**/vendor": true,
+      "**/node_modules": true,
+      "**/.state": true,
+      "**/target": true,
+      "**/TestResults": true
+    },
+    "search.exclude": {
+      "**/bin": true,
+      "**/obj": true,
+      "**/vendor": true,
+      "**/node_modules": true,
+      "**/.git": true,
+      "**/.state": true,
+      "**/target": true,
+      "**/TestResults": true
+    },
+    "files.watcherExclude": {
+      "**/.git/objects/**": true,
+      "**/.git/subtree-cache/**": true,
+      "**/node_modules/**": true,
+      "**/bin/**": true,
+      "**/obj/**": true,
+      "**/.state/**": true,
+      "**/target/**": true,
+      "**/TestResults/**": true
+    },
+    "editor.stickyScroll.enabled": true,
+    "editor.breadcrumbs.enabled": true,
+    "explorer.fileNesting.enabled": true,
+    "explorer.fileNesting.patterns": {
+      "*.cs": "${capture}.Designer.cs, ${capture}.resx",
+      "*.md": "${capture}.ru.md"
+    },
+    "dotnet.defaultSolution": "control-plane/WasmGate.Control.sln"
+  },
+  "extensions": {
+    "recommendations": [
+      "golang.go",
+      "ms-dotnettools.csharp",
+      "rust-lang.rust-analyzer",
+      "redhat.vscode-yaml",
+      "tamasfe.even-better-toml"
+    ]
+  }
+}
