@@ -2,6 +2,7 @@ package observe
 
 import (
 	"bytes"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -57,8 +58,15 @@ func TestMetricsNilSafe(t *testing.T) {
 	m.AddBytes(1)
 	m.SetVersion(2)
 	m.Reload(3)
+	m.PluginAcceptVerdict(PluginAllow)
+	m.PluginEventVerdict(PluginDeny)
+	m.PluginCloseVerdict(PluginError)
+	m.BudgetDenied("edge")
+	m.LifetimeClose()
+	m.RejectAccept()
+	m.RetainListeners(nil)
 
-	if s := m.Snapshot(); s != (MetricsSnapshot{}) {
+	if s := m.Snapshot(); !reflect.DeepEqual(s, MetricsSnapshot{}) {
 		t.Fatalf("nil Metrics snapshot: %+v, want zero", s)
 	}
 	var buf bytes.Buffer
@@ -107,6 +115,61 @@ func TestWritePrometheusEscapesLabel(t *testing.T) {
 	want := `wasmgate_upstream_active{server="a\"b\\c\nd:1"} 1`
 	if !strings.Contains(buf.String(), want) {
 		t.Fatalf("label not escaped once: want %s in\n%s", want, buf.String())
+	}
+}
+
+func TestMetricsPluginPhasesAndLifetime(t *testing.T) {
+	m := NewMetrics()
+	m.PluginAcceptVerdict(PluginAllow)
+	m.PluginAcceptVerdict(PluginDeny)
+	m.PluginAcceptVerdict(PluginError)
+	m.PluginEventVerdict(PluginAllow)
+	m.PluginEventVerdict(PluginDeny)
+	m.PluginEventVerdict(PluginError)
+	m.PluginCloseVerdict(PluginAllow)
+	m.PluginCloseVerdict(PluginError)
+	m.BudgetDenied("edge")
+	m.BudgetDenied("edge")
+	m.BudgetDenied("api")
+	m.LifetimeClose()
+	m.RejectAccept()
+
+	s := m.Snapshot()
+	if s.PluginAcceptAllow != 1 || s.PluginAcceptDeny != 1 || s.PluginAcceptError != 1 {
+		t.Fatalf("accept verdicts: %+v", s)
+	}
+	if s.PluginEventAllow != 1 || s.PluginEventDeny != 1 || s.PluginEventError != 1 {
+		t.Fatalf("event verdicts: %+v", s)
+	}
+	if s.PluginCloseOK != 1 || s.PluginCloseError != 1 {
+		t.Fatalf("close verdicts: %+v", s)
+	}
+	if s.BudgetDenied["edge"] != 2 || s.BudgetDenied["api"] != 1 {
+		t.Fatalf("budget denied: %+v", s.BudgetDenied)
+	}
+	if s.ConnectionsLifetimeClosed != 1 || s.ConnectionsAcceptRejected != 1 {
+		t.Fatalf("connection counters: %+v", s)
+	}
+
+	var buf bytes.Buffer
+	m.WritePrometheus(&buf, nil)
+	out := buf.String()
+	for _, want := range []string{
+		`wasmgate_plugin_verdicts_total{phase="on_accept",verdict="deny"} 1`,
+		`wasmgate_plugin_verdicts_total{phase="on_event",verdict="error"} 1`,
+		`wasmgate_plugin_verdicts_total{phase="on_close",verdict="ok"} 1`,
+		`wasmgate_plugin_budget_denied_total{listener="edge"} 2`,
+		"wasmgate_connections_lifetime_closed_total 1",
+		"wasmgate_connections_accept_rejected_total 1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+
+	m.RetainListeners([]string{"edge"})
+	if got := m.Snapshot().BudgetDenied; len(got) != 1 || got["edge"] != 2 {
+		t.Fatalf("after RetainListeners: %+v", got)
 	}
 }
 

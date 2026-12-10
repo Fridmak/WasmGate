@@ -13,9 +13,10 @@ func TestHeadersModeDefaults(t *testing.T) {
 		Addr:         "127.0.0.1:0",
 		UpstreamPool: "web",
 		Plugin: config.PluginConfig{
-			Wasm:     []byte{0x00},
-			DataMode: config.DataModeHeaders,
-			Timeout:  time.Second,
+			Wasm:              []byte{0x00},
+			DataMode:          config.DataModeHeaders,
+			Timeout:           time.Second,
+			HookBudgetPerConn: time.Minute,
 		},
 	}
 	if err := l.Validate(); err != nil {
@@ -35,14 +36,18 @@ func TestHeadersModeRejects(t *testing.T) {
 		Addr:         "127.0.0.1:0",
 		UpstreamPool: "web",
 		Plugin: config.PluginConfig{
-			Wasm:     []byte{0x00},
-			DataMode: config.DataModeHeaders,
-			Timeout:  time.Second,
+			Wasm:              []byte{0x00},
+			DataMode:          config.DataModeHeaders,
+			Timeout:           time.Second,
+			HookBudgetPerConn: time.Minute,
 		},
 	}
 
 	noPlugin := valid
 	noPlugin.Plugin.Wasm = nil
+
+	noBudget := valid
+	noBudget.Plugin.HookBudgetPerConn = 0
 
 	noTimeout := valid
 	noTimeout.Plugin.Timeout = 0
@@ -67,6 +72,7 @@ func TestHeadersModeRejects(t *testing.T) {
 		cfg  config.ListenerConfig
 	}{
 		{"no plugin", noPlugin},
+		{"no hook budget", noBudget},
 		{"no timeout", noTimeout},
 		{"too large", tooLarge},
 		{"negative bytes", zeroBytes},
@@ -94,9 +100,10 @@ func TestHeadersModeAllowsSNIRoutesWithTLS(t *testing.T) {
 			KeyFile:  "server.key",
 		},
 		Plugin: config.PluginConfig{
-			Wasm:     []byte{0x00},
-			DataMode: config.DataModeHeaders,
-			Timeout:  time.Second,
+			Wasm:              []byte{0x00},
+			DataMode:          config.DataModeHeaders,
+			Timeout:           time.Second,
+			HookBudgetPerConn: time.Minute,
 		},
 	}
 	if err := l.Validate(); err != nil {
@@ -119,7 +126,7 @@ func TestHTTPPolicyConfig(t *testing.T) {
 		{config.DataModeOnce, config.BodyPolicyResponse, "", false},
 	} {
 		l := config.ListenerConfig{Name: "edge", Addr: "127.0.0.1:0", UpstreamPool: "web",
-			Plugin: config.PluginConfig{Wasm: []byte{0}, Timeout: time.Second,
+			Plugin: config.PluginConfig{Wasm: []byte{0}, Timeout: time.Second, HookBudgetPerConn: time.Minute,
 				DataMode: tc.mode, BodyPolicy: tc.body, MutationPolicy: tc.mutation}}
 		if err := l.Validate(); (err == nil) != tc.ok {
 			t.Errorf("mode/body/mutation %q/%q/%q: %v", tc.mode, tc.body, tc.mutation, err)

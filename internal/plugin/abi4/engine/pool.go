@@ -60,6 +60,15 @@ func (e *Engine) Caps() Caps { return e.caps }
 // Plan returns the immutable phase plan used by the engine.
 func (e *Engine) Plan() Plan { return e.plan }
 
+// HeaderIndexCap returns the maximum number of request headers that
+// OnRequestHeaders indexes. It is fixed at load time by Options.HeaderIndexCap.
+func (e *Engine) HeaderIndexCap() int {
+	if e == nil {
+		return 0
+	}
+	return e.headerCap
+}
+
 // Discarded returns the number of guest instances destroyed after a trap,
 // timeout, invalid output, or inconsistent instance metadata.
 func (e *Engine) Discarded() int64 { return e.discarded.Load() }

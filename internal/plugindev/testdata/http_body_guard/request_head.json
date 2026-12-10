@@ -1,0 +1,8 @@
+{
+  "name": "http-body-request-head",
+  "phase": "request_headers",
+  "block": "UE9TVCAvc3VibWl0IEhUVFAvMS4xDQpIb3N0OiBleGFtcGxlLnRlc3QNCkNvbnRlbnQtTGVuZ3RoOiA1DQoNCg==",
+  "expect": {
+    "verdict": "allow"
+  }
+}

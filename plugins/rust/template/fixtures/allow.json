@@ -1,0 +1,11 @@
+{
+  "name": "allow-get",
+  "phase": "request_headers",
+  "block": "R0VUIC8gSFRUUC8xLjENCg==",
+  "headers": [
+    "Host: example.test"
+  ],
+  "expect": {
+    "verdict": "allow"
+  }
+}

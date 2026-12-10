@@ -1,0 +1,151 @@
+go: 
+goos: linux
+goarch: amd64
+pkg: wasmgate/internal/proxy
+cpu: Intel Xeon Processor (Icelake)
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.candidate.txt │
+                                                 │                         sec/op                          │
+ProxyComparison/Throughput/64KiB/direct-2                                                     27.90µ ± 10%
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                                34.61µ ± 57%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                              34.41µ ±  7%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                               73.66µ ±  8%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                                80.44µ ± 13%
+ProxyComparison/Throughput/1MiB/direct-2                                                      454.0µ ±  6%
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                                 579.2µ ±  7%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                               581.6µ ±  8%
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                                1.186m ±  9%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                                 1.242m ±  8%
+ProxyComparison/RelayLatency/direct-2                                                         9.211µ ±  9%
+ProxyComparison/RelayLatency/wasmgate_l4-2                                                    18.47µ ± 10%
+ProxyComparison/RelayLatency/wasmgate_full-2                                                  18.40µ ±  6%
+ProxyComparison/RelayLatency/nginx_stream-2                                                   50.43µ ±  6%
+ProxyComparison/RelayLatency/haproxy_tcp-2                                                    51.25µ ± 11%
+geomean                                                                                       93.40µ
+
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.candidate.txt │
+                                                 │                           B/s                           │
+ProxyComparison/Throughput/64KiB/direct-2                                                    2.188Gi ±  9%
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                               1.763Gi ± 36%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                             1.774Gi ±  7%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                              848.5Mi ±  8%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                               777.3Mi ± 12%
+ProxyComparison/Throughput/1MiB/direct-2                                                     2.151Gi ±  6%
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                                1.686Gi ±  7%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                              1.679Gi ±  9%
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                               843.6Mi ± 10%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                                805.5Mi ±  8%
+geomean                                                                                      1.327Gi
+
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.candidate.txt │
+                                                 │                          B/op                           │
+ProxyComparison/Throughput/64KiB/direct-2                                                    2.000 ±   ?
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                               2.000 ± 50%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                             2.000 ± 50%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                              7.000 ± 29%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                               7.000 ± 71%
+ProxyComparison/Throughput/1MiB/direct-2                                                     0.000 ±   ?
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                                49.00 ± 14%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                              48.00 ±   ?
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                               128.0 ± 11%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                                134.0 ±  8%
+ProxyComparison/RelayLatency/direct-2                                                        0.000 ±  0%
+ProxyComparison/RelayLatency/wasmgate_l4-2                                                   0.000 ±  0%
+ProxyComparison/RelayLatency/wasmgate_full-2                                                 0.000 ±  0%
+ProxyComparison/RelayLatency/nginx_stream-2                                                  2.000 ±  0%
+ProxyComparison/RelayLatency/haproxy_tcp-2                                                   2.000 ± 50%
+geomean                                                                                                  ¹
+¹ summaries must be >0 to compute geomean
+
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.candidate.txt │
+                                                 │                        allocs/op                        │
+ProxyComparison/Throughput/64KiB/direct-2                                                     0.000 ± 0%
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                                0.000 ± 0%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                              0.000 ± 0%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                               0.000 ± 0%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                                0.000 ± 0%
+ProxyComparison/Throughput/1MiB/direct-2                                                      0.000 ± 0%
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                                 0.000 ± 0%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                               0.000 ± 0%
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                                0.000 ± 0%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                                 0.000 ± 0%
+ProxyComparison/RelayLatency/direct-2                                                         0.000 ± 0%
+ProxyComparison/RelayLatency/wasmgate_l4-2                                                    0.000 ± 0%
+ProxyComparison/RelayLatency/wasmgate_full-2                                                  0.000 ± 0%
+ProxyComparison/RelayLatency/nginx_stream-2                                                   0.000 ± 0%
+ProxyComparison/RelayLatency/haproxy_tcp-2                                                    0.000 ± 0%
+geomean                                                                                                  ¹
+¹ summaries must be >0 to compute geomean
+
+go: downloading golang.org/x/text v0.42.0
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.baseline.txt │
+                                                 │                         sec/op                         │
+ProxyComparison/Throughput/64KiB/direct-2                                                    29.36µ ±  9%
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                               36.60µ ± 12%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                             38.01µ ± 14%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                              72.26µ ± 25%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                               81.93µ ± 18%
+ProxyComparison/Throughput/1MiB/direct-2                                                     464.8µ ± 10%
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                                576.3µ ± 48%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                              578.3µ ± 56%
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                               1.158m ± 40%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                                1.282m ± 21%
+ProxyComparison/RelayLatency/direct-2                                                        9.560µ ±  9%
+ProxyComparison/RelayLatency/wasmgate_l4-2                                                   19.33µ ±  8%
+ProxyComparison/RelayLatency/wasmgate_full-2                                                 19.24µ ±  8%
+ProxyComparison/RelayLatency/nginx_stream-2                                                  49.18µ ±  7%
+ProxyComparison/RelayLatency/haproxy_tcp-2                                                   52.62µ ±  6%
+geomean                                                                                      95.64µ
+
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.baseline.txt │
+                                                 │                          B/s                           │
+ProxyComparison/Throughput/64KiB/direct-2                                                   2.079Gi ±  8%
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                              1.668Gi ± 14%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                            1.606Gi ± 17%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                             866.0Mi ± 20%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                              763.8Mi ± 15%
+ProxyComparison/Throughput/1MiB/direct-2                                                    2.101Gi ±  9%
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                               1.695Gi ± 33%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                             1.689Gi ± 36%
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                              863.4Mi ± 29%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                               779.9Mi ± 17%
+geomean                                                                                     1.298Gi
+
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.baseline.txt │
+                                                 │                          B/op                          │
+ProxyComparison/Throughput/64KiB/direct-2                                                   2.000 ±   ?
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                              3.000 ± 33%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                            3.000 ± 33%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                             8.000 ± 12%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                              8.000 ± 12%
+ProxyComparison/Throughput/1MiB/direct-2                                                    0.000 ±  0%
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                               51.50 ± 15%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                             46.00 ±   ?
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                              121.0 ± 20%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                               97.00 ±   ?
+ProxyComparison/RelayLatency/direct-2                                                       0.000 ±  0%
+ProxyComparison/RelayLatency/wasmgate_l4-2                                                  0.000 ±  0%
+ProxyComparison/RelayLatency/wasmgate_full-2                                                0.000 ±  0%
+ProxyComparison/RelayLatency/nginx_stream-2                                                 2.000 ±  0%
+ProxyComparison/RelayLatency/haproxy_tcp-2                                                  2.000 ± 50%
+geomean                                                                                                 ¹
+¹ summaries must be >0 to compute geomean
+
+                                                 │ benchmarks/yandex-2026-12-10/ab-proxy.txt.baseline.txt │
+                                                 │                       allocs/op                        │
+ProxyComparison/Throughput/64KiB/direct-2                                                    0.000 ± 0%
+ProxyComparison/Throughput/64KiB/wasmgate_l4-2                                               0.000 ± 0%
+ProxyComparison/Throughput/64KiB/wasmgate_full-2                                             0.000 ± 0%
+ProxyComparison/Throughput/64KiB/nginx_stream-2                                              0.000 ± 0%
+ProxyComparison/Throughput/64KiB/haproxy_tcp-2                                               0.000 ± 0%
+ProxyComparison/Throughput/1MiB/direct-2                                                     0.000 ± 0%
+ProxyComparison/Throughput/1MiB/wasmgate_l4-2                                                0.000 ± 0%
+ProxyComparison/Throughput/1MiB/wasmgate_full-2                                              0.000 ± 0%
+ProxyComparison/Throughput/1MiB/nginx_stream-2                                               0.000 ± 0%
+ProxyComparison/Throughput/1MiB/haproxy_tcp-2                                                0.000 ± 0%
+ProxyComparison/RelayLatency/direct-2                                                        0.000 ± 0%
+ProxyComparison/RelayLatency/wasmgate_l4-2                                                   0.000 ± 0%
+ProxyComparison/RelayLatency/wasmgate_full-2                                                 0.000 ± 0%
+ProxyComparison/RelayLatency/nginx_stream-2                                                  0.000 ± 0%
+ProxyComparison/RelayLatency/haproxy_tcp-2                                                   0.000 ± 0%
+geomean                                                                                                 ¹
+¹ summaries must be >0 to compute geomean

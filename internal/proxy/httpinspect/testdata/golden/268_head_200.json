@@ -1,0 +1,26 @@
+{
+  "name": "268_head_200",
+  "method": "HEAD",
+  "request_framing": "small",
+  "response_status": 200,
+  "response_framing": "content_length_5",
+  "plugin": {
+    "body_policy": "response",
+    "mutation_policy": "replace",
+    "max_body_bytes": 128,
+    "max_header_bytes": 4096,
+    "inspect_timeout_ms": 1000,
+    "guest": "mutate40"
+  },
+  "client_chunks": [
+    "SEVBRCAvcmVwbGFjZV9yZXNwb25zZV80MC0yNjggSFRUUC8xLjENCkhvc3Q6IGV4YW1wbGUudGVzdA0KDQo="
+  ],
+  "backend_chunks": [
+    "SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogNQ0KDQp3b3JsZA=="
+  ],
+  "backend_connected": true,
+  "client_to_proxy": "SEVBRCAvcmVwbGFjZV9yZXNwb25zZV80MC0yNjggSFRUUC8xLjENCkhvc3Q6IGV4YW1wbGUudGVzdA0KDQo=",
+  "proxy_to_backend": "SEVBRCAvcmVwbGFjZV9yZXNwb25zZV80MC0yNjggSFRUUC8xLjENCkhvc3Q6IGV4YW1wbGUudGVzdA0KDQo=",
+  "backend_to_proxy": "SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogNQ0KDQp3b3JsZA==",
+  "proxy_to_client": ""
+}

@@ -1,0 +1,12 @@
+{
+  "name": "http-guard-allow",
+  "phase": "request_headers",
+  "block": "R0VUIC8gSFRUUC8xLjENCg==",
+  "headers": [
+    "Host: example.test",
+    "Authorization: Basic dXNlcjpwYXNz"
+  ],
+  "expect": {
+    "verdict": "allow"
+  }
+}

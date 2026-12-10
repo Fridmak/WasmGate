@@ -1,0 +1,10 @@
+{
+  "name": "header-mask-authorization",
+  "phase": "request_headers",
+  "header_ops": true,
+  "headers": ["Host: example.test", "Authorization: Bearer secret"],
+  "expect": {
+    "verdict": "allow",
+    "header_ops": [{"op": "mask", "index": 1}]
+  }
+}

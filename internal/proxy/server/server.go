@@ -12,6 +12,7 @@ import (
 	"wasmgate/internal/observe"
 	"wasmgate/internal/proxy/conn"
 	pruntime "wasmgate/internal/proxy/runtime"
+	"wasmgate/internal/ratelimit"
 )
 
 // Server binds the configured listeners and dispatches accepted connections to
@@ -38,6 +39,10 @@ type Server struct {
 	metrics *observe.Metrics  // per-connection counters; nil = disabled
 	// acceptSampler bounds WARN output for persistent accept errors (e.g. EMFILE).
 	acceptSampler *observe.Limiter
+	// acceptLimiter enforces the global accept_rate. It is always non-nil and
+	// is updated in place on reload, so the accept loop never reads a nil or
+	// replaced pointer.
+	acceptLimiter *ratelimit.Accept
 
 	mu      sync.Mutex
 	started bool
@@ -72,6 +77,7 @@ func New(log *slog.Logger, rt *pruntime.Runtime, metrics *observe.Metrics) *Serv
 		proxy:         conn.New(log, rt, metrics),
 		metrics:       metrics,
 		acceptSampler: observe.NewLimiter(time.Second, 2),
+		acceptLimiter: ratelimit.NewAccept(0, 0),
 		ln:            make(map[string]boundListener),
 		connCtx:       connCtx,
 		connCancel:    connCancel,
@@ -92,6 +98,7 @@ func (s *Server) Start() error {
 	if err := s.rt.ValidatePlugins(snap.Config); err != nil {
 		return err
 	}
+	s.applyRuntimeConfig(snap.Config)
 	var lc net.ListenConfig
 
 	ln := make(map[string]boundListener, len(snap.Config.Listeners))

@@ -107,7 +107,7 @@ func TestReloadCheckedFailClosedPreservesLiveState(t *testing.T) {
 		Version: 1,
 		Listeners: []config.ListenerConfig{
 			{Name: "l1", Addr: "127.0.0.1:0", UpstreamPool: "web", MaxConns: 99},
-			{Name: "l2", Addr: "127.0.0.1:0", UpstreamPool: "web", Plugin: config.PluginConfig{Wasm: []byte("not-a-wasm")}},
+			{Name: "l2", Addr: "127.0.0.1:0", UpstreamPool: "web", Plugin: config.PluginConfig{Wasm: []byte("not-a-wasm"), HookBudgetPerConn: time.Minute}},
 		},
 		Pools: map[string]config.PoolConfig{"web": {Servers: []string{"127.0.0.1:9001"}}},
 	}
@@ -116,6 +116,62 @@ func TestReloadCheckedFailClosedPreservesLiveState(t *testing.T) {
 	}
 	if got := rt.Load().listeners["l1"].Limiter.Limit(); got != 5 {
 		t.Fatalf("live limiter was mutated on failed reload: got %d, want 5", got)
+	}
+}
+
+// TestListenerBudgetSurvivesReload proves that the per-listener budget is
+// registry state, not snapshot state: the same bucket (with its spent balance)
+// is handed to the next snapshot, and a changed rate updates it in place.
+func TestListenerBudgetSurvivesReload(t *testing.T) {
+	pluginCfg := func(perSecond time.Duration) config.PluginConfig {
+		return config.PluginConfig{
+			Wasm:                v4Verdict(0),
+			DataMode:            config.DataModeHeaders,
+			Timeout:             time.Second,
+			HookBudgetPerConn:   time.Minute,
+			HookBudgetPerSecond: perSecond,
+		}
+	}
+	cfg := edgeConfig([]string{"127.0.0.1:9000"}, func(lc *config.ListenerConfig) {
+		lc.Plugin = pluginCfg(10 * time.Millisecond)
+	})
+	rt := New(validated(t, cfg))
+	first := rt.Load().listeners["edge"].Budget
+	if first == nil {
+		t.Fatal("listener budget was not attached")
+	}
+	now := time.Now()
+	first.Charge(now, 10*time.Millisecond) // spend the full initial bucket
+	if first.Allow(now) {
+		t.Fatal("spent listener budget still allowed a call")
+	}
+
+	next := edgeConfig([]string{"127.0.0.1:9000"}, func(lc *config.ListenerConfig) {
+		lc.Plugin = pluginCfg(10 * time.Millisecond)
+	})
+	if _, err := rt.ReloadChecked(validated(t, next)); err != nil {
+		t.Fatalf("ReloadChecked: %v", err)
+	}
+	second := rt.Load().listeners["edge"].Budget
+	if second != first {
+		t.Fatal("reload replaced the listener budget instead of reusing it")
+	}
+	if second.Allow(now) {
+		t.Fatal("spent balance was reset by reload")
+	}
+
+	raised := edgeConfig([]string{"127.0.0.1:9000"}, func(lc *config.ListenerConfig) {
+		lc.Plugin = pluginCfg(time.Second)
+	})
+	if _, err := rt.ReloadChecked(validated(t, raised)); err != nil {
+		t.Fatalf("ReloadChecked raised: %v", err)
+	}
+	third := rt.Load().listeners["edge"].Budget
+	if third != first {
+		t.Fatal("changed rate replaced the listener budget instead of updating it")
+	}
+	if !third.Allow(now.Add(time.Second)) {
+		t.Fatal("raised rate did not refill the budget")
 	}
 }
 

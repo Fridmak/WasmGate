@@ -14,7 +14,7 @@ func (e *Engine) DispatchWithState(ctx context.Context, connID uint64, phase Pha
 	if err != nil || result.Verdict != VerdictAllow {
 		return result, err
 	}
-	if result.StatePresent {
+	if result.StatePresent && flags&FlagTruncated == 0 {
 		if err := slot.Commit(result.State); err != nil {
 			return EventResult{Verdict: VerdictDeny}, err
 		}

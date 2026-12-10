@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a feature or behavior change.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem should be solved? Who is affected?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected behavior, not only the implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope / non-goals
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility / migration
+      description: Config, API, protocol, ABI, or operational impact.
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: Tests, benchmarks, or manual checks that would prove it works.

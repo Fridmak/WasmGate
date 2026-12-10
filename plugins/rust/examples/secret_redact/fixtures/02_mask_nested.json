@@ -1,0 +1,10 @@
+{
+  "name": "mask-nested",
+  "phase": "request_body",
+  "spans": true,
+  "block": "eyJhdXRoIjp7InRva2VuIjoiYWJjMTIzIn0sIml0ZW1zIjpbeyJzZWNyZXQiOiJzM2NyM3QifV0sIm9rIjp0cnVlfQ==",
+  "expect": {
+    "verdict": "allow",
+    "spans": [{"start": 18, "end": 24}, {"start": 47, "end": 53}]
+  }
+}

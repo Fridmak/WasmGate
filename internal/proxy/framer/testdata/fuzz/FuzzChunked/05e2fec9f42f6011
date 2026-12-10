@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("5\r\n00000\r\n0\r\n0")
+uint32(1048525)
+byte('\x03')

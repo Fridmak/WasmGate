@@ -129,19 +129,26 @@ func TestHalfCloseWriteClosesPlainConn(t *testing.T) {
 	}
 }
 
-// TestRealProxiesComparison verifies that WasmGate (both bare L4 and with full
-// max_conns + F2 rate_limit + WASM ipguard plugin), nginx stream and HAProxy
-// TCP all relay the exact same payload against the same backend on Linux.
+// TestRealProxiesComparison verifies that WasmGate (bare L4, rate limiter only,
+// plugin only, and all features), nginx stream and HAProxy TCP all relay the
+// exact same payload against the same backend on Linux. The known proxies run
+// twice: at their stock buffer size and at 128 KiB, which is the
+// comparable-buffer control for a 64 KiB chunk.
 func TestRealProxiesComparison(t *testing.T) {
 	backend := startEcho(t)
 	targets := []struct {
 		name  string
 		start func(testing.TB, string) string
 	}{
+		{"direct", func(_ testing.TB, be string) string { return be }},
 		{"wasmgate_l4", func(tb testing.TB, be string) string { return startProxy(tb, be, 0) }},
+		{"wasmgate_ratelimit", startWasmGateRateLimit},
+		{"wasmgate_plugin", startWasmGatePlugin},
 		{"wasmgate_full", startWasmGateFull},
 		{"nginx_stream", startNginxStream},
+		{"nginx_stream_128k", startNginxStream128K},
 		{"haproxy_tcp", startHAProxyTCP},
+		{"haproxy_tcp_128k", startHAProxyTCP128K},
 	}
 
 	const payload = "wasmgate-vs-nginx-vs-haproxy-l4-check"
@@ -391,8 +398,12 @@ func benchRoundTrip(b *testing.B, addr string) {
 
 // BenchmarkProxyComparison runs head-to-head S0/S1/S5 benchmarks (Throughput
 // at 64 KiB and 1 MiB, plus warm RelayLatency) across direct, WasmGate L4
-// zero-copy, WasmGate with F2 rate_limit + WASM plugin, nginx stream and
-// HAProxy TCP on the same echo backend.
+// zero-copy, the same listener with the rate limiter only, with the ABI v4
+// lifecycle plugin only, with both, nginx stream and HAProxy TCP on the same
+// echo backend. The split isolates what the rate limiter and the plugin each
+// cost on top of the bare splice path. nginx and HAProxy run at their stock
+// buffer size and at 128 KiB, so the comparison also shows how much of the gap
+// is buffer configuration rather than the relay mechanism.
 func BenchmarkProxyComparison(b *testing.B) {
 	targets := []struct {
 		name  string
@@ -400,9 +411,13 @@ func BenchmarkProxyComparison(b *testing.B) {
 	}{
 		{"direct", func(_ testing.TB, be string) string { return be }},
 		{"wasmgate_l4", func(tb testing.TB, be string) string { return startProxy(tb, be, 0) }},
+		{"wasmgate_ratelimit", startWasmGateRateLimit},
+		{"wasmgate_plugin", startWasmGatePlugin},
 		{"wasmgate_full", startWasmGateFull},
 		{"nginx_stream", startNginxStream},
+		{"nginx_stream_128k", startNginxStream128K},
 		{"haproxy_tcp", startHAProxyTCP},
+		{"haproxy_tcp_128k", startHAProxyTCP128K},
 	}
 
 	for _, size := range []int{64 << 10, 1 << 20} {
@@ -420,6 +435,40 @@ func BenchmarkProxyComparison(b *testing.B) {
 			backend := startEcho(b)
 			target := tc.start(b, backend)
 			benchRoundTrip(b, target)
+		})
+	}
+}
+
+// BenchmarkConnChurn measures accepted-and-closed connections per second for
+// the same targets. It isolates the cost the bulk benchmarks hide: the ABI v4
+// lifecycle hook and the rate limiter run once per connection, so a plugin that
+// costs microseconds per accept is invisible while a long-lived connection
+// relays megabytes, but shows up here. The client closes immediately, so no
+// payload crosses the proxy.
+func BenchmarkConnChurn(b *testing.B) {
+	targets := []struct {
+		name  string
+		start func(testing.TB, string) string
+	}{
+		{"direct", func(_ testing.TB, be string) string { return be }},
+		{"wasmgate_l4", func(tb testing.TB, be string) string { return startProxy(tb, be, 0) }},
+		{"wasmgate_ratelimit", startWasmGateRateLimit},
+		{"wasmgate_plugin", startWasmGatePlugin},
+		{"wasmgate_full", startWasmGateFull},
+	}
+
+	for _, tc := range targets {
+		b.Run(tc.name, func(b *testing.B) {
+			backend := startEcho(b)
+			target := tc.start(b, backend)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				c, err := net.Dial("tcp", target)
+				if err != nil {
+					b.Fatalf("dial: %v", err)
+				}
+				_ = c.Close()
+			}
 		})
 	}
 }
@@ -1095,7 +1144,7 @@ func TestProxyHTTPBodyGuardRejectsOpaquePlan(t *testing.T) {
 			UpstreamPool: "web",
 			DialTimeout:  time.Second,
 			Plugin: config.PluginConfig{
-				Path:     "../../plugins/examples/http_body_guard/http_body_guard.wasm",
+				Path:     "../../plugins/rust/examples/http_body_guard/http_body_guard.wasm",
 				DataMode: config.DataModeStream,
 			},
 		}},

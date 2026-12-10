@@ -1,18 +1,24 @@
 # Бенчмарки
 
-> **Актуальный прогон.** Таблицы ниже — от 2026-11-19, stable `2ff37ac`.
-> Linux — контейнер на 4 vCPU в Docker Desktop/WSL2 (AMD Ryzen 5 3550H,
-> Go 1.27.4); Windows — тот же хост с 8 логическими CPU (Go 1.27.1). Каждая
-> строка — медиана трёх прогонов `go test -bench` с `-benchtime=1s -benchmem`.
-> Абсолютные MB/s включают накладные расходы контейнера/WSL2 и не являются
-> обещанием bare-metal; полезны относительные цифры. Исторический pre-v4 вывод
-> остаётся в [`linux-ubuntu-results.txt`](../../benchmarks/linux-ubuntu-results.txt),
+> **Актуальный прогон.** Таблицы head-to-head ниже — от 2026-12-10 на
+> приёмочном стенде в Yandex Cloud (preemptible 2 vCPU Intel Ice Lake,
+> Ubuntu 24.04, Go 1.27.4, nginx 1.24 stream, HAProxy TCP), по десять
+> чередующихся раундов на сравнение и с полосой шума A/A; см.
+> [`benchmarks/yandex-2026-12-10/summary.md`](../../benchmarks/yandex-2026-12-10/summary.md).
+> Таблицы Linux, Windows и более раннего прогона в Yandex — от 2026-11-19,
+> stable `2ff37ac`. Linux — контейнер на 4 vCPU в Docker Desktop/WSL2
+> (AMD Ryzen 5 3550H, Go 1.27.4); Windows — тот же хост с 8 логическими CPU
+> (Go 1.27.1). Каждая строка в тех таблицах — медиана трёх прогонов
+> `go test -bench` с `-benchtime=1s -benchmem`. Абсолютные MB/s включают
+> накладные расходы контейнера/WSL2 и не являются обещанием bare-metal; полезны
+> относительные цифры. Исторический pre-v4 вывод остаётся в
+> [`linux-ubuntu-results.txt`](../../benchmarks/linux-ubuntu-results.txt),
 > актуальный — в [`linux-current-results.txt`](../../benchmarks/linux-current-results.txt),
-> [`yandex-current-results.txt`](../../benchmarks/yandex-current-results.txt)
-> и [`windows-current-results.txt`](../../benchmarks/windows-current-results.txt).
-> Таблица Yandex Cloud — чистый reference на 2 vCPU; поколение CPU и число ядер
-> отличаются от локального 4-vCPU контейнера, поэтому между этими таблицами
-> сравнивайте форму, а не абсолютные MB/s.
+> [`yandex-current-results.txt`](../../benchmarks/yandex-current-results.txt),
+> [`windows-current-results.txt`](../../benchmarks/windows-current-results.txt)
+> и [`yandex-2026-12-10/`](../../benchmarks/yandex-2026-12-10/summary.md).
+> Поколение CPU и число ядер у VM и локального 4-vCPU контейнера различаются,
+> поэтому между этими таблицами сравнивайте форму, а не абсолютные MB/s.
 
 Все бенчмарки лежат рядом с кодом (`X.go` → `X_test.go`) и собираются только
 `go test`; в бинарник они не входят.
@@ -103,6 +109,79 @@ Ubuntu 24.04, Go 1.27.4, nginx 1.24, HAProxy 2.8.30) даёт более чис�
 Разница L4/full на 64 KiB внутри шума: full 1.541–1.587 GB/s, L4 1.492–1.538
 GB/s. На 1 MiB L4 немного впереди. Здесь же видно насыщение 2 vCPU: scaling
 1563 / 1536 / 1419 MB/s на 1 / 4 / 16 соединениях, затем 409 MB/s на 64.
+
+## Head-to-head на приёмочном стенде (2026-12-10)
+
+VM того же типа и те же известные прокси, но с протоколом из плана миграции:
+десять чередующихся раундов на сравнение и прогон A/A, где обе стороны — одно и
+то же дерево. `benchstat` не находит значимых различий ни в одной строке A/A,
+поэтому разницу кандидата и baseline меньше примерно 5–10% на этом стенде
+различить нельзя. Протокол, полосы A/A и сырые логи:
+[`benchmarks/yandex-2026-12-10/summary.md`](../../benchmarks/yandex-2026-12-10/summary.md).
+
+Кандидат — HEAD `bc9c07f`, медианы десяти раундов:
+
+| Метрика | direct | WasmGate L4 | WasmGate full* | nginx stream | HAProxy TCP |
+|---|---:|---:|---:|---:|---:|
+| Throughput 64 KiB | **2349 MB/s** | 1894 MB/s | 1905 MB/s | 890 MB/s | 815 MB/s |
+| Throughput 1 MiB | **2310 MB/s** | 1811 MB/s | 1803 MB/s | 885 MB/s | 845 MB/s |
+| Relay latency (1B RTT) | **9.2 µs** | 18.5 µs | 18.4 µs | 50.4 µs | 51.2 µs |
+
+На 64 KiB WasmGate L4 пропускает в 2.13 раза больше, чем nginx stream, и в
+2.32 раза больше, чем HAProxy TCP; на 1 MiB отношения 2.05 и 2.14. Его RTT на
+одном байте в 2.7 раза ниже, чем у nginx, и в 2.8 раза ниже, чем у HAProxy.
+По сравнению с полным отсутствием прокси splice-путь стоит 19–22% пропускной
+способности на bulk-трафике и добавляет 9.3 µs на round trip. Оба известных
+прокси здесь работают с упаковочной конфигурацией: буфер 16 KiB, у HAProxy
+один поток.
+
+### Сопоставимые буферы
+
+Вторая сессия на том же стенде добавила контроли с буфером 128 KiB (HAProxy
+ещё и с `nbthread 2`) и вынесла rate limit и плагин из общей строки `full`.
+Медианы десяти раундов A/A на одном хосте:
+
+| Метрика | WasmGate L4 | nginx stream 128 KiB | HAProxy TCP 128 KiB |
+|---|---:|---:|---:|
+| Throughput 64 KiB | **1497 MB/s** | 1076 MB/s | 1100 MB/s |
+| Throughput 1 MiB | **1467 MB/s** | 1044 MB/s | 1074 MB/s |
+| Relay latency (1B RTT) | **21.9 µs** | 58.9 µs | 62.8 µs |
+
+При сопоставимых буферах преимущество по пропускной способности —
+**1.36–1.41×**, а не 2×; преимущество по задержке остаётся **2.7–2.9×**, потому
+что round trip на одном байте от размера буфера не зависит. Rate limit и
+ABI v4 lifecycle-плагин лежат внутри полосы A/A (`wasmgate_ratelimit` 1483,
+`wasmgate_plugin` 1491, `wasmgate_full` 1502 против `wasmgate_l4` 1497 MB/s на
+64 KiB): хук срабатывает раз на соединение, поэтому на долгой сессии его не
+видно.
+
+Абсолютный уровень той сессии примерно на 25% ниже таблицы выше (другой
+физический хост); используются только отношения внутри одной сессии. Сырой
+вывод: [`benchmarks/yandex-2026-12-10-main/summary.md`](../../benchmarks/yandex-2026-12-10-main/summary.md).
+
+Baseline `2ff37ac` против HEAD: все строки остались внутри полосы A/A.
+Максимальное отклонение — WasmGate full на 64 KiB (+10.5%), на краю полосы
+±9%; та же строка на 1 MiB ровная (-0.6%), а контроли nginx/HAProxy сдвинулись
+на -2% … +3%. Работа P4 (span redaction, header ops, holdback) не лежит на
+L4 hot path.
+
+## Span redaction, header ops и holdback
+
+Тот же стенд, HEAD `bc9c07f`, медианы десяти прогонов `-count=10`:
+
+| Бенчмарк | Стоимость | allocs/op |
+|---|---:|---:|
+| Span redaction, 16 спанов × 32 B, wire 4 KiB | 640 ns | 0 |
+| Span redaction, 16 спанов × 32 B, wire 64 KiB | 640 ns | 0 |
+| 8 масок + 8 drop, head 4 KiB, 32 заголовка | 12.8 µs | 2 |
+| Framed holdback, тело 64 KiB, holdback 0 | 5.1 µs | 3 |
+| Framed holdback, тело 64 KiB, holdback 32 | 6.1 µs | 3 |
+
+Стоимость спанов зависит от числа записей, а не от размера wire, поэтому оба
+размера идут одинаково. Строка header ops включает перестройку индекса через
+`envelope.SplitHeaders` на стороне вызывающего: `ApplyHeaderOps` использует его
+как scratch, отсюда две аллокации. Holdback разбирает framed identity body
+блоками по 2 KiB и платит одинаковые три аллокации при holdback 0 и 32.
 
 ## Режимы данных ABI v4
 

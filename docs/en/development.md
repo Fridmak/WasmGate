@@ -19,7 +19,9 @@ internal/proxy/conn/    per-connection pipeline and dialing
 internal/proxy/server/  listener lifecycle and probes
 internal/proxy/backend/ pools, balancing, health and breakers
 internal/proxy/relay/  bidirectional relay and idle/splice paths
-internal/proxy/httpinspect/ HTTP/1 framing and body policy
+internal/proxy/framer/ HTTP/1 body framing and bounded units
+internal/proxy/session/ HTTP/1 head and body inspection
+internal/proxy/httpinspect/ bounded HTTP/1 request-head collection
 internal/plugin/abi4/engine/ ABI v4 runtime and hooks
 internal/plugin/abi4/envelope/ IN envelope and HTTP indexing
 internal/plugin/abi4/output/ OUT envelope
@@ -34,7 +36,7 @@ internal/controlplane/options/ shared options
 internal/controlplane/identity/ enrollment and certificate files
 internal/controlplane/release/ signed release application
 internal/controlplane/session/ gRPC session and dispatch
-plugins/examples/      Rust workspace with reference plugins
+plugins/rust/examples/      Rust workspace with reference plugins
 control-plane/         C# solution and xunit tests
 configs/               example and showcase configuration
 deployments/           deployment scenarios, Dockerfiles, systemd, dev certificates
@@ -74,6 +76,24 @@ golangci-lint run          # v2.15.0, config in .golangci.yml
 
 CI runs the same commands on Ubuntu and Windows plus a race-enabled test run on
 Linux.
+
+For a quick local CI-equivalent check, use the helper scripts:
+
+```bash
+pwsh ./scripts/check.ps1 -List
+pwsh ./scripts/check.ps1 -Go
+pwsh ./scripts/check.ps1 -DotNet
+```
+
+```bash
+./scripts/check.sh --list
+./scripts/check.sh --go
+./scripts/check.sh --dotnet
+```
+
+`make check` runs the Go fmt/vet/test subset. The scripts do not replace CI:
+`go test -race` and Native AOT smoke remain CI/Docker-covered where local
+toolchains are unavailable.
 
 ## Benchmarks
 

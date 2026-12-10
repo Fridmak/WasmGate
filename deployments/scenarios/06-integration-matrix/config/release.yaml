@@ -1,0 +1,105 @@
+version: 1
+
+listeners:
+  - name: web
+    addr: "0.0.0.0:8081"
+    upstream_pool: web
+    max_conns: 512
+    idle_timeout: 30s
+
+  - name: stream
+    addr: "0.0.0.0:8082"
+    upstream_pool: echo
+    idle_timeout: 30s
+    plugin:
+      path: /plugins/rust/examples/stream_guard/stream_guard.wasm
+      data_mode: stream
+      timeout: 1s
+      hook_budget_per_conn: 1s
+
+  - name: each
+    addr: "0.0.0.0:8083"
+    upstream_pool: echo
+    idle_timeout: 30s
+    plugin:
+      path: /plugins/rust/examples/http_guard/http_guard.wasm
+      data_mode: http
+      head_policy: each
+      timeout: 1s
+      inspect_timeout: 3s
+      hook_budget_per_conn: 1s
+
+  - name: bodyguard
+    addr: "0.0.0.0:8084"
+    upstream_pool: echo
+    idle_timeout: 30s
+    plugin:
+      path: /plugins/rust/examples/http_body_guard/http_body_guard.wasm
+      data_mode: http
+      head_policy: each
+      body_policy: both
+      mutation_policy: replace
+      timeout: 1s
+      inspect_timeout: 3s
+      hook_budget_per_conn: 1s
+
+  - name: redact
+    addr: "0.0.0.0:8085"
+    upstream_pool: echo
+    idle_timeout: 30s
+    plugin:
+      path: /plugins/rust/examples/secret_redact/secret_redact.wasm
+      data_mode: http
+      head_policy: each
+      body_policy: request
+      body_mode: buffered
+      mutation_policy: redact
+      max_buffered_body: 32768
+      timeout: 1s
+      inspect_timeout: 3s
+      hook_budget_per_conn: 1s
+
+  - name: overlap
+    addr: "0.0.0.0:8086"
+    upstream_pool: echo
+    idle_timeout: 30s
+    plugin:
+      path: /plugins/rust/examples/secret_redact/secret_redact.wasm
+      data_mode: http
+      head_policy: each
+      body_policy: request
+      chunked: decode
+      mutation_policy: redact
+      overlap_bytes: 32
+      timeout: 1s
+      inspect_timeout: 3s
+      hook_budget_per_conn: 1s
+
+  - name: tls
+    addr: "0.0.0.0:8088"
+    upstream_pool: echo
+    idle_timeout: 30s
+    tls:
+      cert_file: /certs/server.crt
+      key_file: /certs/server.key
+      alpn: [http/1.1]
+    plugin:
+      path: /plugins/rust/examples/http_guard/http_guard.wasm
+      data_mode: http
+      head_policy: each
+      timeout: 1s
+      inspect_timeout: 3s
+      hook_budget_per_conn: 1s
+
+  # Added only by the release: its presence proves the managed config reached
+  # the data plane and was applied.
+  - name: release
+    addr: "0.0.0.0:8089"
+    upstream_pool: web
+    idle_timeout: 30s
+
+pools:
+  web:
+    servers: ["web:80"]
+  echo:
+    servers: ["backend:8080"]

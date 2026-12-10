@@ -1,0 +1,11 @@
+{
+  "name": "ipguard-deny-other-subnet-99",
+  "phase": "lifecycle",
+  "conn": {
+    "remote_ip": "10.1.2.99",
+    "remote_port": 443
+  },
+  "expect": {
+    "verdict": "deny"
+  }
+}

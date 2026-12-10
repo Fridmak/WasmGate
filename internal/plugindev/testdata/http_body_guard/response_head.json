@@ -1,0 +1,9 @@
+{
+  "name": "http-body-response-head",
+  "phase": "response_headers",
+  "block": "SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4NCkNvbnRlbnQtRW5jb2Rpbmc6IGlkZW50aXR5DQpYLVdHLU1hc2stRGlnaXRzOiB5ZXMNCg0K",
+  "expect": {
+    "verdict": "allow",
+    "state": "ZGlnaXRz"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "ipguard-allow-ipv6",
+  "phase": "lifecycle",
+  "conn": {
+    "remote_ip": "::1",
+    "remote_port": 8443
+  },
+  "expect": {
+    "verdict": "allow"
+  }
+}

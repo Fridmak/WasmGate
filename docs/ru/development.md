@@ -19,7 +19,9 @@ internal/proxy/conn/    pipeline соединения и dial
 internal/proxy/server/  жизненный цикл листенеров и probes
 internal/proxy/backend/ пулы, балансировка, health и breakers
 internal/proxy/relay/  двунаправленный relay и idle/splice paths
-internal/proxy/httpinspect/ HTTP/1 framing и body policy
+internal/proxy/framer/ framing тела HTTP/1 и ограниченные units
+internal/proxy/session/ инспекция head и body HTTP/1
+internal/proxy/httpinspect/ ограниченный сбор request-head HTTP/1
 internal/plugin/abi4/engine/ рантайм ABI v4 и hooks
 internal/plugin/abi4/envelope/ IN envelope и HTTP indexing
 internal/plugin/abi4/output/ OUT envelope
@@ -34,7 +36,7 @@ internal/controlplane/options/ общие options
 internal/controlplane/identity/ enrollment и файлы сертификатов
 internal/controlplane/release/ применение подписанных релизов
 internal/controlplane/session/ gRPC-сессия и dispatch
-plugins/examples/      Rust workspace с эталонными плагинами
+plugins/rust/examples/      Rust workspace с эталонными плагинами
 control-plane/         C# solution и xunit-тесты
 configs/               пример и showcase-конфигурация
 deployments/           сценарии развёртывания, Dockerfile'ы, systemd, dev-сертификаты
@@ -73,6 +75,22 @@ golangci-lint run          # v2.15.0, конфиг .golangci.yml
 ```
 
 CI запускает те же команды на Ubuntu и Windows плюс тесты с `-race` на Linux.
+
+Для быстрой локальной проверки, близкой к CI, используйте скрипты:
+
+`ash
+pwsh ./scripts/check.ps1 -List
+pwsh ./scripts/check.ps1 -Go
+pwsh ./scripts/check.ps1 -DotNet
+``r
+
+`ash
+./scripts/check.sh --list
+./scripts/check.sh --go
+./scripts/check.sh --dotnet
+``r
+
+make check запускает Go-подмножество fmt/vet/test. Скрипты не заменяют CI: go test -race и Native AOT smoke остаются в CI/Docker там, где локальный toolchain недоступен.
 
 ## Бенчмарки
 

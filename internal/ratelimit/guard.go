@@ -107,6 +107,34 @@ func (g *Guard) Release(ip net.IP) {
 	}
 }
 
+// Concurrent returns the number of connections from ip currently holding a
+// slot. The value is read-only and safe to call alongside Acquire and Release;
+// it takes the same per-shard lock. An unknown ip returns 0.
+func (g *Guard) Concurrent(ip net.IP) int {
+	return g.countKey(keyOf(ip, g.ipv6HostPrefix), false)
+}
+
+// SubnetConcurrent returns the per-subnet counterpart of Concurrent for ip's
+// configured subnet prefix, with the same concurrency rules.
+func (g *Guard) SubnetConcurrent(ip net.IP) int {
+	return g.countKey(subnetKeyOf(keyOf(ip, g.ipv6HostPrefix), g.ipv6SubnetPrefix), true)
+}
+
+// countKey reads one host or subnet entry without modifying it.
+func (g *Guard) countKey(k key, subnet bool) int {
+	sh := &g.shards[shardOf(k)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	keys := sh.host
+	if subnet {
+		keys = sh.subnet
+	}
+	if c := keys[k]; c != nil {
+		return int(c.active)
+	}
+	return 0
+}
+
 func (g *Guard) acquireKey(k key, subnet bool, limit int64) bool {
 	sh := &g.shards[shardOf(k)]
 	sh.mu.Lock()

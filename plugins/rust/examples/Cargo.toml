@@ -1,0 +1,25 @@
+[workspace]
+members = [
+    "common",
+    "ipguard",
+    "http_guard",
+    "http_headers_guard",
+    "http_body_guard",
+    "path_router",
+    "sni_guard",
+    "sse_guard",
+    "protocol_router",
+    "redis_guard",
+    "stream_guard",
+    "secret_redact",
+]
+resolver = "2"
+
+# All example plugins are tiny no_std cdylibs. Keeping the profile here means
+# every crate under plugins/rust/examples is built the same way.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

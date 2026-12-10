@@ -1,0 +1,21 @@
+[package]
+name = "wasmgate_plugin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# wg-sdk lives beside the reference guests in the WasmGate checkout. Inside the
+# repository this path is plugins/rust/sdk; a project generated elsewhere points
+# at <checkout>/plugins/rust/sdk instead.
+wg-sdk = { path = "../sdk" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

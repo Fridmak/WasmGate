@@ -1,0 +1,8 @@
+{
+  "name": "template-allow",
+  "phase": "request_headers",
+  "block": "R0VUIC8gSFRUUC8xLjENCkhvc3Q6IGV4YW1wbGUudGVzdA0KDQo=",
+  "expect": {
+    "verdict": "allow"
+  }
+}
