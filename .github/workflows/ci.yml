@@ -125,7 +125,7 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           targets: wasm32-unknown-unknown
           components: rustfmt
 
