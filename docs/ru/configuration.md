@@ -116,8 +116,10 @@ host I/O. Подробности — в [плагинах](plugins.md#бюдже
 информационные ответы и ответы без длины отвергаются и закрывают соединение.
 Байты pipelined-запросов удерживаются до пересылки предыдущего ответа.
 `head_policy: first` без `body_policy` проверяет один head и отдаёт соединение
-opaque relay, поэтому быстрый путь `splice` сохраняется. `route_pools` запрещён
-с `head_policy: each`; `state_model: pinned` требует `state_scope: connection`.
+opaque relay, поэтому быстрый путь `splice` сохраняется; исключение —
+`sse: events`, который смотрит направление ответа и поэтому всегда работает
+через по-сообщенческий цикл сессии. `route_pools` запрещён с
+`head_policy: each`; `state_model: pinned` требует `state_scope: connection`.
 
 `header_ops` принимается только с `data_mode: http` и `head_policy: each`.
 Ключ запрещён с `data_mode: headers` и с `head_policy: first`: у одноразового

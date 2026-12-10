@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 	"wasmgate/internal/config"
+	"wasmgate/internal/plugin/abi4/plan"
 )
 
 func TestProxyHeadersModeRejectsV4MissingCaps(t *testing.T) {
@@ -781,5 +783,59 @@ func discardHead(br *bufio.Reader) error {
 		if line == "\r\n" {
 			return nil
 		}
+	}
+}
+
+// TestSSEEventsRunSessionWithHeadFirst pins the routing rule for the one-head
+// compatibility path. head_policy first without a body policy normally hands
+// the connection to the opaque relay, but sse: events needs the response
+// direction, so the guest must still see phase 6 events. A request head is
+// allowed and every event is denied: with the session loop the client gets the
+// response head and no event body, while the head-only path would forward the
+// whole stream uninspected.
+func TestSSEEventsRunSessionWithHeadFirst(t *testing.T) {
+	const stream = "event: tick\ndata: {\"n\":1}\n\nevent: blocked\ndata: blocked marker\n\n"
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", fmt.Sprint(len(stream)))
+		_, _ = io.WriteString(w, stream)
+	}))
+	t.Cleanup(backend.Close)
+
+	// on_event denies phase 6 (SSE) and allows everything else.
+	caps := uint64((plan.InspectResponseHeaders | plan.InspectSSEEvents).RequiredCaps())
+	denySSE := v4ModuleCaps(v4DenyPhaseBody(byte(plan.PhaseSSEEvent)), caps)
+	cfg := edgeConfig([]string{strings.TrimPrefix(backend.URL, "http://")}, func(lc *config.ListenerConfig) {
+		lc.Plugin = config.PluginConfig{
+			Wasm:           denySSE,
+			DataMode:       config.DataModeHTTP,
+			HeadPolicy:     config.HeadPolicyFirst,
+			SSE:            config.SSEEvents,
+			Timeout:        time.Second,
+			MaxHeaderBytes: 4096,
+			InspectTimeout: time.Second,
+		}
+	})
+	addr := startServer(t, NewServer(testLogger(), NewRuntime(validated(t, cfg)), nil))
+	conn := dial(t, addr)
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /events HTTP/1.1\r\nHost: example.test\r\n\r\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	response, err := io.ReadAll(conn)
+	if err != nil {
+		// A denied event closes the session; a buggy head-only path keeps the
+		// relay open, so a read deadline ends the stream instead.
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("read response: %v", err)
+		}
+	}
+	if !strings.HasPrefix(string(response), "HTTP/1.1 200 OK\r\n") {
+		t.Fatalf("response head = %q, want a 200", response)
+	}
+	if strings.Contains(string(response), "event: tick") || strings.Contains(string(response), "blocked marker") {
+		t.Fatalf("event body reached the client with head_policy first: %q", response)
 	}
 }

@@ -107,6 +107,15 @@ type PluginPipeline struct {
 	HeaderOps bool
 }
 
+// Session reports whether a connection must run the per-message session loop.
+// The one-head entry point dispatches a request head only, so a pipeline that
+// needs the response direction - a body policy or SSE events - runs the
+// session even with head_policy first. Body does not cover SSE: the event plan
+// replaces the response body phase, so the body bits are clear.
+func (p PluginPipeline) Session() bool {
+	return p.HeadPolicy == session.HeadEach || p.Body || p.SSE
+}
+
 func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, error) {
 	var p PluginPipeline
 	opts := abi4.Options{MaxMemoryPages: pc.MaxMemoryPages, MaxInstances: pc.MaxInstances, Timeout: pc.Timeout}

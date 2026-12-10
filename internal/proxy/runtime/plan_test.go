@@ -164,6 +164,49 @@ func TestResolveHTTPPipeline(t *testing.T) {
 	}
 }
 
+// TestPipelineSession pins the routing rule that decides between the one-head
+// path and the per-message session. The one-head entry point can dispatch a
+// request head only, so any pipeline that needs the response direction must
+// run the session even when head_policy is first.
+func TestPipelineSession(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*config.PluginConfig)
+		want   bool
+	}{
+		{name: "headers without body", mutate: func(pc *config.PluginConfig) { pc.DataMode = config.DataModeHeaders }, want: false},
+		{name: "http first without body", want: false},
+		{name: "http first request body", mutate: func(pc *config.PluginConfig) { pc.BodyPolicy = config.BodyPolicyRequest }, want: true},
+		{name: "http first response body", mutate: func(pc *config.PluginConfig) { pc.BodyPolicy = config.BodyPolicyResponse }, want: true},
+		{name: "http first both bodies", mutate: func(pc *config.PluginConfig) { pc.BodyPolicy = config.BodyPolicyBoth }, want: true},
+		{name: "http first sse events", mutate: func(pc *config.PluginConfig) { pc.SSE = config.SSEEvents }, want: true},
+		{name: "http first sse with response body", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyResponse
+			pc.SSE = config.SSEEvents
+		}, want: true},
+		{name: "http each", mutate: func(pc *config.PluginConfig) { pc.HeadPolicy = config.HeadPolicyEach }, want: true},
+		{name: "http buffered response body", mutate: func(pc *config.PluginConfig) {
+			pc.BodyPolicy = config.BodyPolicyResponse
+			pc.BodyMode = config.BodyModeBuffered
+		}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := config.PluginConfig{Wasm: []byte{0}, DataMode: config.DataModeHTTP, Timeout: time.Second}
+			if tc.mutate != nil {
+				tc.mutate(&pc)
+			}
+			pipeline, _, err := resolvePluginPlan(pc)
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if got := pipeline.Session(); got != tc.want {
+				t.Fatalf("Session() = %v, want %v (pipeline %+v)", got, tc.want, pipeline)
+			}
+		})
+	}
+}
+
 // TestV4FeatureMatrix documents the production mapping from every data-plane
 // mode to one ABI v4 plan. This is intentionally a snapshot-level test: the
 // proxy must reject an unsupported combination before serving a connection.

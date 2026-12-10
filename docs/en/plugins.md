@@ -257,9 +257,11 @@ blocked marker.
 `chunked` is `reject`. A chunked SSE stream ends with a zero-length `Last`
 event carrying the terminating
 chunk; a `Content-Length` stream marks its final event `Last`. An incomplete
-trailing event is forwarded but not dispatched. A listener with
-`chunked: decode` or `sse: events` always runs the per-message session loop,
-even with `head_policy: first`.
+trailing event is forwarded but not dispatched. `sse: events` always runs the
+per-message session loop, even with `head_policy: first`, because it inspects
+the response direction. `chunked: decode` alone does not: without a body policy
+no body is inspected, so `head_policy: first` still hands the connection to the
+opaque relay and chunked bytes pass through untouched.
 
 ## Cross-unit detection (overlap)
 

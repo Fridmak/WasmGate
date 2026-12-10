@@ -117,8 +117,10 @@ informational responses and close-delimited response bodies are refused and
 close the connection. Pipelined request bytes are held until the previous
 response is forwarded. `head_policy: first` without `body_policy` inspects one
 head and then hands the connection to the opaque relay, so the splice fast path
-remains available. `route_pools` is refused with `head_policy: each`;
-`state_model: pinned` requires `state_scope: connection`.
+remains available; `sse: events` is the exception and runs the per-message
+session because it inspects the response direction. `route_pools` is refused
+with `head_policy: each`; `state_model: pinned` requires
+`state_scope: connection`.
 
 `header_ops` is accepted only with `data_mode: http` and `head_policy: each`.
 It is refused with `data_mode: headers` and with `head_policy: first`: the

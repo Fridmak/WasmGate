@@ -651,6 +651,21 @@ func v4Infinite() []byte {
 	return v4Module([]byte{0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x42, 0x00, 0x0b})
 }
 
+// v4DenyPhaseBody returns an on_event body that denies the given phase and
+// allows every other phase. on_event receives the phase as its second i32
+// parameter, so the guest compares it directly. The caller supplies the module
+// capabilities, which must cover the listener plan.
+func v4DenyPhaseBody(phase byte) []byte {
+	return []byte{
+		0x00,       // no locals
+		0x20, 0x01, // local.get 1 (phase)
+		0x41, phase, // i32.const phase
+		0x46, // i32.eq
+		0xad, // i64.extend_i32_u
+		0x0b, // end
+	}
+}
+
 // v4DenyX inspects the first byte of the envelope blob and denies when it is
 // 'X'. It is used by once/stream parity tests.
 func v4DenyX() []byte {

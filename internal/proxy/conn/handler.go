@@ -305,7 +305,7 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			}
 			meta := preDialMeta(client, headers, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
 			var verdict abi4.Verdict
-			if rl.Pipeline.HeadPolicy == session.HeadEach || rl.Pipeline.Body {
+			if rl.Pipeline.Session() {
 				sess, sessErr := session.New(connCtx, plugin, sessionOptions(rl), connID, p.metrics)
 				if sessErr != nil {
 					p.metrics.RejectPlugin()
