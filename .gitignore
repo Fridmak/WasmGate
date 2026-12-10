@@ -46,5 +46,9 @@ deployments/observability/secrets/*
 # Local working material: never part of the product documentation
 local/
 
+# Test stand runtime: binaries, logs, SQLite, generated guests and evidence are
+# recreated by teststand/scripts/up.ps1.
+/.state/
+
 # Cargo build output from any plugin workspace
 plugins/**/target/
