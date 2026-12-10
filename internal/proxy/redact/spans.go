@@ -67,7 +67,7 @@ func ApplySpans(wire []byte, fresh []framer.WireSpan, records []byte) error {
 	// The first walk validates every record against the payload without
 	// touching wire, so a late invalid record cannot leave a partial mask.
 	if err := walkSpans(records, func(off, length uint32) error {
-		if uint64(off)+uint64(length) > uint64(freshLen) {
+		if uint64(off)+uint64(length) > uint64(freshLen) { //nolint:gosec // freshLen is a validated non-negative length
 			return ErrSpans
 		}
 		return nil

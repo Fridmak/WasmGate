@@ -233,6 +233,9 @@ func TestChunkedMutationIntegration(t *testing.T) {
 			reqBodyEvents++
 		case abi4.PhaseResponseBody:
 			respBodyEvents++
+		case abi4.PhaseRequestHeaders, abi4.PhaseResponseHeaders,
+			abi4.PhaseOpaqueStream, abi4.PhaseSSEEvent:
+			// Not counted here.
 		}
 	}
 	if reqBodyEvents == 0 || respBodyEvents == 0 {

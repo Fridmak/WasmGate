@@ -74,7 +74,8 @@ func initModule(mode int) []byte {
 			0x0b,
 		}
 	}
-	caps := []byte{0x00, 0x42}
+	caps := make([]byte, 0, 8)
+	caps = append(caps, 0x00, 0x42)
 	caps = append(caps, sleb(int32(headerCaps))...)
 	caps = append(caps, 0x0b)
 	bufPtr := []byte{0x00, 0x41, 0x80, 0x20, 0x0b}       // 4096

@@ -306,10 +306,10 @@ func (p *Handler) Handle(ctx context.Context, listenerName string, client net.Co
 			meta := preDialMeta(client, headers, sniBytes, alpnBytes, counterSnapshot, rl.TLSConfig != nil, wantConnInfo)
 			var verdict abi4.Verdict
 			if rl.Pipeline.HeadPolicy == session.HeadEach || rl.Pipeline.Body {
-				sess, err := session.New(connCtx, plugin, sessionOptions(rl), connID, p.metrics)
-				if err != nil {
+				sess, sessErr := session.New(connCtx, plugin, sessionOptions(rl), connID, p.metrics)
+				if sessErr != nil {
 					p.metrics.RejectPlugin()
-					p.log.Warn(label+" session rejected", "listener", listenerName, "err", err)
+					p.log.Warn(label+" session rejected", "listener", listenerName, "err", sessErr)
 					return
 				}
 				defer sess.Close()

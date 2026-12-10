@@ -347,7 +347,10 @@ func TestSessionEarlyResponseDrainsPrereadBody(t *testing.T) {
 			return
 		}
 		rest, _ := io.ReadAll(h.backend)
-		gotBackend <- append(requestHead, rest...)
+		combined := make([]byte, 0, len(requestHead)+len(rest))
+		combined = append(combined, requestHead...)
+		combined = append(combined, rest...)
+		gotBackend <- combined
 	}()
 
 	clientBytes, err := io.ReadAll(h.client)
@@ -388,7 +391,10 @@ func TestSessionEarlyResponseClosesUnfinishedUpload(t *testing.T) {
 			return
 		}
 		rest, readErr := io.ReadAll(h.backend)
-		gotBackend <- backendResult{raw: append(requestHead, rest...), err: readErr}
+		combined := make([]byte, 0, len(requestHead)+len(rest))
+		combined = append(combined, requestHead...)
+		combined = append(combined, rest...)
+		gotBackend <- backendResult{raw: combined, err: readErr}
 	}()
 
 	clientBytes, err := io.ReadAll(h.client)
@@ -621,9 +627,9 @@ func TestSessionHeadFirstStopsAfterOneExchange(t *testing.T) {
 	}
 	// The connection is closed after the first exchange; a later request can
 	// only disappear with the closed socket, never reach the backend.
-	if _, err := io.WriteString(h.client, req2); err != nil {
-		// A refused write is the expected outcome of the closed connection.
-	}
+	// A refused write is the expected outcome of the closed connection; the
+	// assertion below proves the request never reached the backend.
+	_, _ = io.WriteString(h.client, req2)
 	if got := <-gotBackend; string(got) != req1 {
 		t.Fatalf("backend received %q, want only the first request", got)
 	}

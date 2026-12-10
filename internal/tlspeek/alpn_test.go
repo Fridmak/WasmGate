@@ -35,9 +35,11 @@ func buildClientHelloExts(exts ...clientExt) []byte {
 	ch = append(ch, byte(len(extBlock)>>8), byte(len(extBlock)))
 	ch = append(ch, extBlock...)
 
-	hs := []byte{0x01, byte(len(ch) >> 16), byte(len(ch) >> 8), byte(len(ch))}
+	hs := make([]byte, 0, 4+len(ch))
+	hs = append(hs, 0x01, byte(len(ch)>>16), byte(len(ch)>>8), byte(len(ch)))
 	hs = append(hs, ch...)
-	rec := []byte{0x16, 0x03, 0x01, byte(len(hs) >> 8), byte(len(hs))}
+	rec := make([]byte, 0, 5+len(hs))
+	rec = append(rec, 0x16, 0x03, 0x01, byte(len(hs)>>8), byte(len(hs)))
 	return append(rec, hs...)
 }
 

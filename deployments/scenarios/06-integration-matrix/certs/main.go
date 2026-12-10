@@ -44,15 +44,15 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // dir is an operator-provided flag of this local tool
 		panic(err)
 	}
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	if err := os.WriteFile(filepath.Join(dir, "server.crt"), cert, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server.crt"), cert, 0o644); err != nil { //nolint:gosec // a certificate is public; the key stays 0600
 		panic(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "server.key"), keyPEM, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server.key"), keyPEM, 0o600); err != nil { //nolint:gosec // the path is the same operator-provided directory
 		panic(err)
 	}
 }

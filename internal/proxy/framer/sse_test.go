@@ -20,13 +20,13 @@ type eventRun struct {
 }
 
 // splitStream pushes every decoded piece of a chunked body into a splitter.
-func splitStream(t *testing.T, body string, max int) (eventRun, error) {
+func splitStream(t *testing.T, body string, maxBytes int) (eventRun, error) {
 	t.Helper()
 	dec, err := NewChunked(strings.NewReader(body), Limits{MaxBody: 1 << 20})
 	if err != nil {
 		return eventRun{}, err
 	}
-	sp, err := NewSplitter(max)
+	sp, err := NewSplitter(maxBytes)
 	if err != nil {
 		return eventRun{}, err
 	}

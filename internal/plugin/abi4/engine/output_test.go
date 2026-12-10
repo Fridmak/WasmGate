@@ -251,8 +251,10 @@ func TestEngineOwnsSpansAfterReturningInstance(t *testing.T) {
 	ctx := context.Background()
 	spans := spanRecord(2, 6)
 	// Grow once before writing OUT to exercise reacquiring the memory view.
-	body := []byte{0x00, 0x41, 0x01, 0x40, 0x00, 0x1a}
-	body = append(body, outputEvent(t, Output{Spans: spans, SpansPresent: true}, VerdictAllow)[1:]...)
+	event := outputEvent(t, Output{Spans: spans, SpansPresent: true}, VerdictAllow)
+	body := make([]byte, 0, 6+len(event)-1)
+	body = append(body, 0x00, 0x41, 0x01, 0x40, 0x00, 0x1a)
+	body = append(body, event[1:]...)
 	e, err := New(ctx, outputModule(body, headerCaps|CapSpans), Options{
 		Plan:         InspectRequestHeaders | InspectRequestBody,
 		RequiredCaps: CapSpans,

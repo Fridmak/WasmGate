@@ -86,8 +86,8 @@ func (r *connReader) Read(p []byte) (int, error) {
 // and rejects the HTTP/2 preface. timeout starts at the first byte of the head
 // and is absolute until the head is complete, so a kept-alive connection may
 // idle between messages without being cut by the inspection window.
-func (r *connReader) readHead(max int, timeout time.Duration) ([]byte, error) {
-	if max <= 0 {
+func (r *connReader) readHead(maxBytes int, timeout time.Duration) ([]byte, error) {
+	if maxBytes <= 0 {
 		return nil, errHeadTooLarge
 	}
 	var deadlineSet bool
@@ -105,13 +105,13 @@ func (r *connReader) readHead(max int, timeout time.Duration) ([]byte, error) {
 		if !ambiguous {
 			if idx := bytes.Index(data, headerTerminator); idx >= 0 {
 				end := idx + len(headerTerminator)
-				if end > max {
+				if end > maxBytes {
 					return nil, errHeadTooLarge
 				}
 				return r.takeHead(end), nil
 			}
 		}
-		if len(data) >= max {
+		if len(data) >= maxBytes {
 			return nil, errHeadTooLarge
 		}
 		if !deadlineSet && timeout > 0 && len(data) > 0 {
@@ -120,7 +120,7 @@ func (r *connReader) readHead(max int, timeout time.Duration) ([]byte, error) {
 			}
 			deadlineSet = true
 		}
-		free := max - len(data)
+		free := maxBytes - len(data)
 		if r.wide {
 			free = r.chunk
 		} else if free > r.chunk {

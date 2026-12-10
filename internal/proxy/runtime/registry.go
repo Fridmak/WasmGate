@@ -238,18 +238,18 @@ func resolvePluginPlan(pc config.PluginConfig) (PluginPipeline, abi4.Options, er
 		if pc.MaxBufferedBody < 0 {
 			return p, opts, errors.New("max_buffered_body cannot be negative")
 		}
-		max := pc.MaxBufferedBody
-		if max == 0 {
-			max = config.DefaultMaxBufferedBody
+		limit := pc.MaxBufferedBody
+		if limit == 0 {
+			limit = config.DefaultMaxBufferedBody
 		}
 		p.Buffered = true
-		p.MaxBufferedBody = max
+		p.MaxBufferedBody = limit
 		// Redaction uses spans over the buffered body, not a replacement body,
 		// so the plan bit (and the CapBodyReplace it implies) stays off.
 		if !redact {
 			opts.Plan |= abi4.InspectBodyReplace
 		}
-		opts.InCap, opts.OutCap = abi4.BufferedWindow(max)
+		opts.InCap, opts.OutCap = abi4.BufferedWindow(limit)
 	default:
 		return p, opts, fmt.Errorf("unsupported body_mode %q", pc.BodyMode)
 	}

@@ -228,6 +228,9 @@ func TestFirstResponseReplayUsesIndexedHeadersAndMutatedBody(t *testing.T) {
 				t.Errorf("body event state = %q, want R", c.state)
 			}
 			return abi4.EventResult{Verdict: abi4.VerdictAllow, Mutation: []byte("HELLO"), MutationPresent: true}, nil
+		case abi4.PhaseRequestHeaders, abi4.PhaseRequestBody,
+			abi4.PhaseOpaqueStream, abi4.PhaseSSEEvent:
+			// Not part of this exchange.
 		}
 		return allowResult(), nil
 	}

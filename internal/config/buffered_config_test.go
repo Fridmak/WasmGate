@@ -40,7 +40,7 @@ func TestBufferedBodyRules(t *testing.T) {
 		mutate func(*config.ListenerConfig)
 		ok     bool
 	}{
-		{"framed default", func(l *config.ListenerConfig) {}, true},
+		{"framed default", func(_ *config.ListenerConfig) {}, true},
 		{"explicit framed", func(l *config.ListenerConfig) { l.Plugin.BodyMode = config.BodyModeFramed }, true},
 		{"no body policy", func(l *config.ListenerConfig) {
 			l.Plugin.BodyMode = config.BodyModeBuffered

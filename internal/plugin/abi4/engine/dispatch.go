@@ -109,6 +109,8 @@ func allowedEmptyEvent(phase Phase, flags Flags) bool {
 	switch phase {
 	case PhaseRequestBody, PhaseResponseBody, PhaseSSEEvent:
 		return true
+	case PhaseRequestHeaders, PhaseResponseHeaders, PhaseOpaqueStream:
+		return false
 	}
 	return false
 }

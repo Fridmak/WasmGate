@@ -219,7 +219,7 @@ func checkHeaderOp(head []byte, idx []envelope.Ent, op HeaderOp) (headerLine, er
 		return headerLine{}, fmt.Errorf("%w: header index %d does not describe a header line", ErrHeaderOps, op.Index)
 	}
 	name := head[nameOff:nameEnd]
-	lineEnd := int(valOff + valLen)
+	lineEnd := int(valOff + valLen) //nolint:gosec // bounded by the len(head) check above
 	switch op.Op {
 	case OpMask:
 		if hasNameFold(name, maskForbiddenNames) {
@@ -233,7 +233,7 @@ func checkHeaderOp(head []byte, idx []envelope.Ent, op HeaderOp) (headerLine, er
 			return headerLine{}, fmt.Errorf("%w: header index %d does not end in CRLF", ErrHeaderOps, op.Index)
 		}
 	}
-	return headerLine{start: int(nameOff), end: lineEnd + 2}, nil
+	return headerLine{start: int(nameOff), end: lineEnd + 2}, nil //nolint:gosec // nameOff is below len(head) by the check above
 }
 
 // hasNameFold reports whether name equals one of the lowercase names under the

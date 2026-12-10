@@ -106,6 +106,9 @@ func TestSessionStateScopes(t *testing.T) {
 					if bodies == 2 && string(call.state) != tc.wantBody2 {
 						t.Fatalf("second body state = %q, want %q", call.state, tc.wantBody2)
 					}
+				case abi4.PhaseResponseHeaders, abi4.PhaseResponseBody,
+					abi4.PhaseOpaqueStream, abi4.PhaseSSEEvent:
+					// Request phases are the ones asserted here.
 				}
 			}
 			if heads != 2 || bodies != 2 {

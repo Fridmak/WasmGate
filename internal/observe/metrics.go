@@ -155,7 +155,7 @@ func (m *Metrics) PluginAcceptVerdict(v PluginVerdict) {
 		m.pluginAcceptAllow.Add(1)
 	case PluginDeny:
 		m.pluginAcceptDeny.Add(1)
-	default:
+	case PluginError:
 		m.pluginAcceptError.Add(1)
 	}
 }
@@ -170,7 +170,7 @@ func (m *Metrics) PluginEventVerdict(v PluginVerdict) {
 		m.pluginEventAllow.Add(1)
 	case PluginDeny:
 		m.pluginEventDeny.Add(1)
-	default:
+	case PluginError:
 		m.pluginEventError.Add(1)
 	}
 }

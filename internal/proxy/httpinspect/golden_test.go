@@ -329,14 +329,7 @@ func runGoldenGroup(t *testing.T, key goldenKey, cases []goldenTranscript) {
 	}
 	backendAddr, stopBackend := startGoldenBackend(t, framed, scripts, results)
 	defer stopBackend()
-	proxyAddr, stopProxy := startGoldenProxy(t, backendAddr, goldenPlugin{
-		BodyPolicy:       key.BodyPolicy,
-		MutationPolicy:   key.MutationPolicy,
-		MaxBodyBytes:     key.MaxBodyBytes,
-		MaxHeaderBytes:   key.MaxHeaderBytes,
-		InspectTimeoutMS: key.InspectTimeoutMS,
-		Guest:            key.Guest,
-	}, wasm)
+	proxyAddr, stopProxy := startGoldenProxy(t, backendAddr, goldenPlugin(key), wasm)
 	defer stopProxy()
 
 	unexpected := make(map[string]goldenTranscript)

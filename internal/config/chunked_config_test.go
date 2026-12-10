@@ -7,7 +7,7 @@ import (
 )
 
 func TestChunkedAndSSEDefaults(t *testing.T) {
-	l := httpListener(func(l *config.ListenerConfig) {})
+	l := httpListener(func(_ *config.ListenerConfig) {})
 	if err := l.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}

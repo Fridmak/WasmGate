@@ -48,21 +48,21 @@ type bufferedAdapter struct {
 // newBufferedAdapter binds the reader and head to one buffered message. head
 // is the exact head that will be forwarded; its single Content-Length line is
 // located now so Head can splice the replacement length later. A body longer
-// than max is refused here.
-func newBufferedAdapter(head []byte, r *connReader, f framer.Framing, max int64) (*bufferedAdapter, error) {
+// than maxBytes is refused here.
+func newBufferedAdapter(head []byte, r *connReader, f framer.Framing, maxBytes int64) (*bufferedAdapter, error) {
 	if f.Kind != framer.Identity {
 		return nil, fmt.Errorf("%w: framing kind %d", framer.ErrFraming, f.Kind)
 	}
-	if max <= 0 {
+	if maxBytes <= 0 {
 		return nil, errBufferedMax
 	}
 	if f.Length < 0 {
 		return nil, fmt.Errorf("%w: declared body length %d", framer.ErrFraming, f.Length)
 	}
-	if f.Length > max {
-		return nil, fmt.Errorf("%w: declared buffered body %d exceeds max_buffered_body %d", framer.ErrTooLarge, f.Length, max)
+	if f.Length > maxBytes {
+		return nil, fmt.Errorf("%w: declared buffered body %d exceeds max_buffered_body %d", framer.ErrTooLarge, f.Length, maxBytes)
 	}
-	a := &bufferedAdapter{src: r, head: head, left: f.Length, max: max, clStart: -1, clEnd: -1}
+	a := &bufferedAdapter{src: r, head: head, left: f.Length, max: maxBytes, clStart: -1, clEnd: -1}
 	if f.Length > 0 {
 		start, end, ok := contentLengthSpan(head)
 		if !ok {

@@ -536,7 +536,7 @@ func TestResolveHeaderOpsPipeline(t *testing.T) {
 		want    bool
 		wantErr bool
 	}{
-		{name: "disabled", mutate: func(pc *config.PluginConfig) {}},
+		{name: "disabled", mutate: func(_ *config.PluginConfig) {}},
 		{name: "enabled", mutate: func(pc *config.PluginConfig) {
 			pc.HeadPolicy = config.HeadPolicyEach
 			pc.HeaderOps = true

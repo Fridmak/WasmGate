@@ -14,8 +14,8 @@ import (
 )
 
 // bufferedOptions returns the session policy of one buffered body direction.
-func bufferedOptions(body BodyPolicy, max int64) Options {
-	return Options{HeadPolicy: HeadEach, Body: body, BodyMode: BodyBuffered, MaxBufferedBody: max}
+func bufferedOptions(body BodyPolicy, maxBytes int64) Options {
+	return Options{HeadPolicy: HeadEach, Body: body, BodyMode: BodyBuffered, MaxBufferedBody: maxBytes}
 }
 
 // readBackendUntilClose reads the backend side until the session closes it.

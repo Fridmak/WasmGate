@@ -67,7 +67,7 @@ func TestSectionKinds(t *testing.T) {
 	if SectionHeaderOps != 10 {
 		t.Fatalf("SectionHeaderOps = %d, want 10", SectionHeaderOps)
 	}
-	if !(SectionCounters < SectionSpans && SectionSpans < SectionHeaderOps && SectionHeaderOps < SectionBodyReplace) {
+	if SectionCounters >= SectionSpans || SectionSpans >= SectionHeaderOps || SectionHeaderOps >= SectionBodyReplace {
 		t.Fatal("OUT section kinds are not ordered")
 	}
 }

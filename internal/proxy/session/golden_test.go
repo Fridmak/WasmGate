@@ -209,7 +209,10 @@ func replayGolden(t *testing.T, tr goldenTranscript, adapter string) {
 			_ = tc.CloseWrite()
 		}
 		raw, _ := io.ReadAll(h.backend)
-		backendDone <- append(got, raw...)
+		combined := make([]byte, 0, len(got)+len(raw))
+		combined = append(combined, got...)
+		combined = append(combined, raw...)
+		backendDone <- combined
 	}()
 	gotClient, readErr := io.ReadAll(h.client)
 	if readErr != nil {
